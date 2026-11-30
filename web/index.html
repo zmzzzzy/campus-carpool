@@ -246,7 +246,25 @@ const STATUS = { pending: '待同意', accepted: '已同意', rejected: '已拒�
 
 // ---------- 登录态 ----------
 async function boot() {
-  if (!token) { showAuth('login'); $('auth').classList.add('on'); return; }
+  if (!token) {
+    const cred = readCred();
+    if (cred) {
+      // 记住过账号密码：静默登录一次，成功就直接进去
+      try {
+        const d = await api('/login', { method: 'POST', body: { phone: cred.phone, password: cred.pwd } });
+        setToken(d.token, d.user);
+        return;
+      } catch (e) {
+        // 账号在服务器上没了（比如重新部署清库），退回登录页并说明
+        showAuth('login');
+        $('lPhone').value = cred.phone;
+        $('loginErr').textContent = '记忆的账号在服务器上已不存在，请重新注册';
+      }
+    }
+    showAuth('login');
+    $('auth').classList.add('on');
+    return;
+  }
   try {
     me = await api('/me');
     $('who').innerHTML = '你好，<b>' + esc(me.name) + '</b>';
@@ -256,6 +274,22 @@ async function boot() {
     token = ''; localStorage.removeItem('carpool.token');
     showAuth('login'); $('auth').classList.add('on');
   }
+}
+
+function saveCred(phone, pwd) {
+  try { localStorage.setItem('carpool.cred', JSON.stringify({ phone: phone, pwd: btoa(unescape(encodeURIComponent(pwd))) })); } catch (e) {}
+}
+
+function readCred() {
+  try {
+    const raw = JSON.parse(localStorage.getItem('carpool.cred') || 'null');
+    if (!raw || !raw.phone) return null;
+    return { phone: raw.phone, pwd: decodeURIComponent(escape(atob(raw.pwd))) };
+  } catch (e) { return null; }
+}
+
+function forgetCred() {
+  try { localStorage.removeItem('carpool.cred'); } catch (e) {}
 }
 
 function setToken(t, user) {
@@ -268,6 +302,10 @@ function setToken(t, user) {
 }
 
 function showAuth(mode) {
+  if (mode === 'login') {
+    const c = readCred();
+    if (c && !$('lPhone').value) $('lPhone').value = c.phone;
+  }
   $('viewLogin').style.display = mode === 'login' ? 'block' : 'none';
   $('viewReg').style.display = mode === 'reg' ? 'block' : 'none';
   $('loginErr').textContent = '';
@@ -276,7 +314,9 @@ function showAuth(mode) {
 
 async function doLogin() {
   try {
-    const d = await api('/login', { method: 'POST', body: { phone: $('lPhone').value.trim(), password: $('lPwd').value } });
+    const phone = $('lPhone').value.trim(), pwd = $('lPwd').value;
+    const d = await api('/login', { method: 'POST', body: { phone: phone, password: pwd } });
+    saveCred(phone, pwd);
     setToken(d.token, d.user);
     toast('登录成功');
   } catch (e) { $('loginErr').textContent = e.message; }
@@ -308,6 +348,7 @@ async function doRegister() {
       method: 'POST',
       body: { phone: $('rPhone').value.trim(), code: $('rCode').value.trim(), name: $('rName').value.trim(), password: $('rPwd').value },
     });
+    saveCred($('rPhone').value.trim(), $('rPwd').value);
     setToken(d.token, d.user);
     toast('注册好了');
   } catch (e) { $('regErr').textContent = e.message; }
@@ -315,7 +356,9 @@ async function doRegister() {
 
 function logout() {
   api('/logout', { method: 'POST' }).catch(() => {});
-  token = ''; me = null; localStorage.removeItem('carpool.token');
+  token = ''; me = null;
+  localStorage.removeItem('carpool.token');
+  forgetCred();
   $('who').textContent = '未登录'; showAuth('login'); $('auth').classList.add('on');
   $('rideList').innerHTML = ''; $('mineList').innerHTML = '';
 }
