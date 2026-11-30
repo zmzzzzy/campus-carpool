@@ -53,6 +53,7 @@ public class Main {
 
         db = new Db(dbFile);
         db.init();
+        db.seedDemo();
 
         HttpServer server = HttpServer.create(new InetSocketAddress(port), 0);
         server.createContext("/api/", new Api());
@@ -470,6 +471,23 @@ public class Main {
         }
 
         static String now() { return java.time.LocalDateTime.now().toString().substring(0, 19); }
+
+        /**
+         * 空库时写两个演示账号和两条示例行程。
+         * 注意：Railway 免费实例的磁盘不持久，重新部署会重建空库，
+         * 所以每次部署完都会重新播种，演示账号永远能登。
+         */
+        void seedDemo() throws Exception {
+            if (countUsers() > 0) return;
+            String salt = "demoseed";
+            String pwd = sha256(salt + "123456");
+            long a = createUser("13800000001", "小林", salt, pwd);
+            long b = createUser("13800000002", "小周", salt, pwd);
+            java.time.LocalDateTime t1 = java.time.LocalDateTime.now().plusDays(1).withHour(8).withMinute(30);
+            java.time.LocalDateTime t2 = java.time.LocalDateTime.now().plusDays(2).withHour(14).withMinute(0);
+            createRide(a, "南区宿舍", "高铁站", t1.toString().substring(0, 16), 3, 15, "后备箱能放两个箱子");
+            createRide(b, "东门", "机场", t2.toString().substring(0, 16), 2, 40, "走高速，一个半小时");
+        }
 
         long createUser(String phone, String name, String salt, String pwd) throws Exception {
             try (java.sql.PreparedStatement ps = conn.prepareStatement(
