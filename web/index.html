@@ -86,6 +86,14 @@
   }
   .sheet h2 { margin: 0 0 4px; font-size: 17px; }
   .sheet p.hint { color: var(--muted); font-size: 12.5px; margin: 0 0 12px; }
+  .sms {
+    position: fixed; left: 14px; right: 14px; top: calc(env(safe-area-inset-top, 0px) + 12px);
+    background: #ffffff; color: #16202e; border-radius: 16px; padding: 12px 14px;
+    box-shadow: 0 12px 32px rgba(0,0,0,.35); z-index: 40; display: none;
+  }
+  .sms.on { display: block; }
+  .sms-head { font-size: 12px; color: #7b8aa0; margin-bottom: 4px; }
+  .sms-body { font-size: 14px; line-height: 1.5; margin-bottom: 10px; }
   .err { color: var(--bad); font-size: 13px; min-height: 18px; margin-top: 8px; }
   .hint2 { color: var(--brand); font-size: 12px; margin-top: 6px; min-height: 16px; }
   .toast {
@@ -205,6 +213,12 @@
   </div>
 </div>
 
+<div class="sms" id="sms">
+  <div class="sms-head">📩 新短信（模拟）</div>
+  <div class="sms-body" id="smsBody"></div>
+  <button class="small ghost" onclick="document.getElementById('sms').classList.remove('on')">知道了</button>
+</div>
+
 <div class="toast" id="toast"></div>
 
 <script>
@@ -301,6 +315,13 @@ function setToken(t, user) {
   search(); loadStats();
 }
 
+function showSms(text) {
+  $('smsBody').textContent = text;
+  $('sms').classList.add('on');
+  clearTimeout(showSms._h);
+  showSms._h = setTimeout(() => $('sms').classList.remove('on'), 12000);
+}
+
 function showAuth(mode) {
   if (mode === 'login') {
     const c = readCred();
@@ -328,8 +349,8 @@ async function sendCode() {
   if (!/^1\d{10}$/.test(phone)) { $('regErr').textContent = '先填 11 位手机号'; return; }
   try {
     const d = await api('/sms/code', { method: 'POST', body: { phone } });
-    $('codeHint').textContent = '演示环境没有短信，验证码：' + d.demoCode + '（5 分钟有效）';
-    $('rCode').value = d.demoCode;
+    showSms(d.smsText || ('【校园拼车】验证码已发送'));
+    $('rCode').value = '';
     let left = 60;
     $('btnCode').disabled = true;
     clearInterval(codeTimer);

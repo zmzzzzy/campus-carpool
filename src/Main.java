@@ -231,17 +231,37 @@ public class Main {
             send(ex, 404, err("接口不存在"));
         }
 
-        // 发验证码（演示：直接返回，真项目走短信通道）
+        // 发验证码
+        // 没有接短信服务商（要企业资质 + 签名模板审核），所以这里生成真随机码、
+        // 真过期、真一次性，只是把"短信内容"通过接口回给前端显示，叫模拟短信。
         void sendCode(HttpExchange ex) throws Exception {
             Map<String, Object> b = body(ex);
             String phone = J.str(b.get("phone"));
             if (!phone.matches("1\\d{10}")) throw new IllegalArgumentException("手机号要 11 位");
             if (db.userByPhone(phone) != null) throw new IllegalArgumentException("这个手机号已经注册了");
-            String code = String.format("%06d", new java.util.Random().nextInt(1000000));
-            SMS_CODES.put(phone, code + ":" + (System.currentTimeMillis() + 5 * 60 * 1000));
+
+            long now = System.currentTimeMillis();
+            String old = SMS_CODES.get(phone);
+            if (old != null) {
+                String[] o = old.split(":");
+                long sentAt = Long.parseLong(o[3]);
+                if (now - sentAt < 60_000) {
+                    long wait = (60_000 - (now - sentAt)) / 1000 + 1;
+                    throw new IllegalArgumentException(wait + " 秒后才能重新获取");
+                }
+            }
+
+            java.security.SecureRandom rnd = new java.security.SecureRandom();
+            String code = String.format("%06d", rnd.nextInt(1000000));
+            SMS_CODES.put(phone, code + ":" + (now + 5 * 60 * 1000) + ":" + 0 + ":" + now);
+
+            System.out.println("[短信·模拟] " + phone + " 验证码 " + code + "（5 分钟有效）");
+
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("sent", true);
-            out.put("demoCode", code);   // 演示环境没有短信，直接把码给前端显示
+            out.put("channel", "mock");     // 没接短信通道
+            out.put("ttl", 300);
+            out.put("smsText", "【校园拼车】验证码 " + code + "，5 分钟内有效。请勿告诉他人。");
             send(ex, 200, ok(out));
         }
 
@@ -258,9 +278,23 @@ public class Main {
             String record = SMS_CODES.get(phone);
             if (record == null) throw new IllegalArgumentException("先获取验证码");
             String[] parts = record.split(":");
-            if (System.currentTimeMillis() > Long.parseLong(parts[1])) throw new IllegalArgumentException("验证码过期了，重新获取");
-            if (!parts[0].equals(J.str(b.get("code")))) throw new IllegalArgumentException("验证码不对");
-            SMS_CODES.remove(phone);
+            String expect = parts[0];
+            long expireAt = Long.parseLong(parts[1]);
+            int tries = Integer.parseInt(parts[2]);
+            long sentAt = Long.parseLong(parts[3]);
+            if (System.currentTimeMillis() > expireAt) {
+                SMS_CODES.remove(phone);
+                throw new IllegalArgumentException("验证码过期了，重新获取");
+            }
+            if (tries >= 5) {
+                SMS_CODES.remove(phone);
+                throw new IllegalArgumentException("错误次数太多，重新获取验证码");
+            }
+            if (!expect.equals(J.str(b.get("code")))) {
+                SMS_CODES.put(phone, expect + ":" + expireAt + ":" + (tries + 1) + ":" + sentAt);
+                throw new IllegalArgumentException("验证码不对，还可以试 " + (4 - tries) + " 次");
+            }
+            SMS_CODES.remove(phone);   // 一次性，用过即失效
 
             String salt = UUID.randomUUID().toString().substring(0, 8);
             long id = db.createUser(phone, name, salt, sha256(salt + pwd));
