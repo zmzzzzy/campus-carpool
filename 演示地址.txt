@@ -1,10 +1,11 @@
 校园拼车 · 演示地址
 
-公网（发给老师）：https://artistic-mix-liver-norman.trycloudflare.com
-手机本机：      http://127.0.0.1:8099
+固定地址（给老师，长期有效）：
+https://campus-carpool-production.up.railway.app
 
-注意：
-1. 这个公网地址只在这台手机开着、DSH 没被杀掉时有效。
-2. 手机息屏或 DSH 被后台清理，地址会失效；重新开：在 校园拼车 目录执行 ./start-demo.sh，
-   会打印一个新地址（地址每次都不一样）。
-3. 演示期间建议插着电、别让 App 退到后台。
+手机本机（开发用）：http://127.0.0.1:8099
+
+说明：
+- 云端跑在 Railway，代码来自 https://github.com/zmzzzzy/campus-carpool
+- 改代码推上 GitHub 后，在 校园拼车 目录执行 railway up 就会更新，地址不变
+- 免费额度用完后服务会暂停，重新部署即可

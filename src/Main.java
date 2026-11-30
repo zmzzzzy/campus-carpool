@@ -32,6 +32,8 @@ public class Main {
 
     static final Gson GSON = new GsonBuilder().serializeNulls().create();
     static final Map<String, Long> SESSIONS = new ConcurrentHashMap<>();
+    // 演示用：手机号 -> "验证码:过期时间戳"。真接短信要换成短信服务商。
+    static final Map<String, String> SMS_CODES = new ConcurrentHashMap<>();
     static Db db;
 
     public static void main(String[] args) throws Exception {
@@ -183,6 +185,7 @@ public class Main {
         }
 
         void route(HttpExchange ex, String method, String path) throws Exception {
+            if (path.equals("/api/sms/code") && method.equals("POST")) { sendCode(ex); return; }
             if (path.equals("/api/register") && method.equals("POST")) { register(ex); return; }
             if (path.equals("/api/login") && method.equals("POST")) { login(ex); return; }
             if (path.equals("/api/logout") && method.equals("POST")) { logout(ex); return; }
@@ -217,9 +220,28 @@ public class Main {
                 cancelApplication(ex, id);
                 return;
             }
+            if (path.matches("/api/applications/\\d+/pay") && method.equals("POST")) {
+                long id = Long.parseLong(path.split("/")[3]);
+                pay(ex, id);
+                return;
+            }
             if (path.equals("/api/applications/mine") && method.equals("GET")) { myApplications(ex); return; }
             if (path.equals("/api/applications/received") && method.equals("GET")) { received(ex); return; }
             send(ex, 404, err("接口不存在"));
+        }
+
+        // 发验证码（演示：直接返回，真项目走短信通道）
+        void sendCode(HttpExchange ex) throws Exception {
+            Map<String, Object> b = body(ex);
+            String phone = J.str(b.get("phone"));
+            if (!phone.matches("1\\d{10}")) throw new IllegalArgumentException("手机号要 11 位");
+            if (db.userByPhone(phone) != null) throw new IllegalArgumentException("这个手机号已经注册了");
+            String code = String.format("%06d", new java.util.Random().nextInt(1000000));
+            SMS_CODES.put(phone, code + ":" + (System.currentTimeMillis() + 5 * 60 * 1000));
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("sent", true);
+            out.put("demoCode", code);   // 演示环境没有短信，直接把码给前端显示
+            send(ex, 200, ok(out));
         }
 
         // 注册
@@ -232,6 +254,12 @@ public class Main {
             if (name.length() < 1 || name.length() > 16) throw new IllegalArgumentException("名字 1-16 个字");
             if (pwd.length() < 6) throw new IllegalArgumentException("密码至少 6 位");
             if (db.userByPhone(phone) != null) throw new IllegalArgumentException("这个手机号已经注册了");
+            String record = SMS_CODES.get(phone);
+            if (record == null) throw new IllegalArgumentException("先获取验证码");
+            String[] parts = record.split(":");
+            if (System.currentTimeMillis() > Long.parseLong(parts[1])) throw new IllegalArgumentException("验证码过期了，重新获取");
+            if (!parts[0].equals(J.str(b.get("code")))) throw new IllegalArgumentException("验证码不对");
+            SMS_CODES.remove(phone);
 
             String salt = UUID.randomUUID().toString().substring(0, 8);
             long id = db.createUser(phone, name, salt, sha256(salt + pwd));
@@ -367,6 +395,23 @@ public class Main {
             send(ex, 200, ok(true));
         }
 
+        // 模拟支付：没接真实支付渠道，只落一条订单记录
+        void pay(HttpExchange ex, long appId) throws Exception {
+            Long uid = auth(ex);
+            if (uid == null) throw new IllegalArgumentException("请先登录");
+            Map<String, Object> a = db.applicationById(appId);
+            if (a == null) throw new IllegalArgumentException("没有这条申请");
+            if (((Number) a.get("passengerId")).longValue() != uid) throw new IllegalArgumentException("这不是你的申请");
+            if (!"accepted".equals(a.get("status"))) throw new IllegalArgumentException("车主同意了才能付");
+            if (db.payment(appId) != null) throw new IllegalArgumentException("已经付过了");
+            Map<String, Object> ride = db.ride(((Number) a.get("rideId")).longValue());
+            Map<String, Object> b = body(ex);
+            String method = J.str(b.get("method"));
+            if (!method.matches("wechat|alipay|balance")) throw new IllegalArgumentException("选个支付方式");
+            db.addPayment(appId, ((Number) ride.get("fare")).doubleValue(), method);
+            send(ex, 200, ok(db.payment(appId)));
+        }
+
         void myApplications(HttpExchange ex) throws Exception {
             Long uid = auth(ex);
             if (uid == null) throw new IllegalArgumentException("请先登录");
@@ -413,6 +458,10 @@ public class Main {
                         "from_place TEXT NOT NULL, to_place TEXT NOT NULL, depart_time TEXT NOT NULL," +
                         "seats INTEGER NOT NULL, seats_left INTEGER NOT NULL, fare REAL NOT NULL DEFAULT 0," +
                         "note TEXT, status TEXT NOT NULL DEFAULT 'open', created_at TEXT NOT NULL)");
+                st.executeUpdate("CREATE TABLE IF NOT EXISTS payments(" +
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT, application_id INTEGER UNIQUE NOT NULL," +
+                        "amount REAL NOT NULL, method TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'paid'," +
+                        "created_at TEXT NOT NULL)");
                 st.executeUpdate("CREATE TABLE IF NOT EXISTS applications(" +
                         "id INTEGER PRIMARY KEY AUTOINCREMENT, ride_id INTEGER NOT NULL, passenger_id INTEGER NOT NULL," +
                         "status TEXT NOT NULL DEFAULT 'pending', created_at TEXT NOT NULL," +
@@ -532,6 +581,32 @@ public class Main {
             }
         }
 
+        void addPayment(long appId, double amount, String method) throws Exception {
+            try (java.sql.PreparedStatement ps = conn.prepareStatement(
+                    "INSERT INTO payments(application_id, amount, method, status, created_at) VALUES(?,?,?,'paid',?)")) {
+                ps.setLong(1, appId); ps.setDouble(2, amount); ps.setString(3, method); ps.setString(4, now());
+                ps.executeUpdate();
+            }
+        }
+
+        Map<String, Object> payment(long appId) throws Exception {
+            try (java.sql.PreparedStatement ps = conn.prepareStatement(
+                    "SELECT * FROM payments WHERE application_id=?")) {
+                ps.setLong(1, appId);
+                try (java.sql.ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) return null;
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("id", rs.getLong("id"));
+                    m.put("appId", rs.getLong("application_id"));
+                    m.put("amount", rs.getDouble("amount"));
+                    m.put("method", rs.getString("method"));
+                    m.put("status", rs.getString("status"));
+                    m.put("createdAt", rs.getString("created_at"));
+                    return m;
+                }
+            }
+        }
+
         int countPending(long rideId) throws Exception {
             try (java.sql.PreparedStatement ps = conn.prepareStatement(
                     "SELECT COUNT(*) FROM applications WHERE ride_id=? AND status='pending'")) {
@@ -629,6 +704,9 @@ public class Main {
                         m.put("fare", rs.getDouble("fare"));
                         m.put("driverName", rs.getString("driver_name"));
                         m.put("rideStatus", rs.getString("ride_status"));
+                        Map<String, Object> pay = payment(((Number) m.get("id")).longValue());
+                        m.put("paid", pay != null);
+                        if (pay != null) { m.put("payMethod", pay.get("method")); m.put("payAmount", pay.get("amount")); }
                         out.add(m);
                     }
                     return out;
