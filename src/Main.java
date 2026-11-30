@@ -61,6 +61,7 @@ public class Main {
         server.setExecutor(java.util.concurrent.Executors.newFixedThreadPool(8));
         server.start();
         System.out.println("校园拼车已启动： http://127.0.0.1:" + port);
+        System.out.println("[配置] NTFY_TOPIC=" + System.getenv().getOrDefault("NTFY_TOPIC", "(未设置)"));
     }
 
     // ---------------- 工具 ----------------
