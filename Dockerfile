@@ -4,7 +4,7 @@ WORKDIR /app
 COPY src ./src
 COPY web ./web
 COPY lib ./lib
-RUN javac -encoding UTF-8 -cp "lib/sqlite-jdbc.jar:lib/gson.jar" -d out src/Main.java
+RUN javac -encoding UTF-8 -cp "lib/sqlite-jdbc.jar:lib/gson.jar" -d out src/*.java
 
 # 运行阶段：只要 JRE
 FROM eclipse-temurin:17-jre
