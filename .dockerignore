@@ -1,0 +1,7 @@
+out
+carpool.db
+carpool.db-shm
+carpool.db-wal
+cloudflared
+*.log
+demo-url.txt

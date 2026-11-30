@@ -1,0 +1,692 @@
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpHandler;
+import com.sun.net.httpserver.HttpServer;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * 校园拼车 / 顺风车系统 —— 单文件服务端入口。
+ * JDK 17 + SQLite（sqlite-jdbc），前端是 web/index.html。
+ * 启动：java -cp app.jar Main [端口] [web目录]
+ */
+public class Main {
+
+    static final Gson GSON = new GsonBuilder().serializeNulls().create();
+    static final Map<String, Long> SESSIONS = new ConcurrentHashMap<>();
+    static Db db;
+
+    public static void main(String[] args) throws Exception {
+        // 端口：命令行参数 > 环境变量 PORT > 8099；第一个参数不是数字时按 web 目录处理
+        int port = Integer.parseInt(System.getenv().getOrDefault("PORT", "8099"));
+        String webArg = "web";
+        if (args.length > 0) {
+            if (args[0].matches("\\d+")) {
+                port = Integer.parseInt(args[0]);
+                if (args.length > 1) webArg = args[1];
+            } else {
+                webArg = args[0];
+            }
+        }
+        Path webDir = Paths.get(webArg);
+        String dbFile = System.getenv().getOrDefault("CARPOOL_DB", "carpool.db");
+
+        db = new Db(dbFile);
+        db.init();
+
+        HttpServer server = HttpServer.create(new InetSocketAddress(port), 0);
+        server.createContext("/api/", new Api());
+        server.createContext("/", new Static(webDir));
+        server.setExecutor(java.util.concurrent.Executors.newFixedThreadPool(8));
+        server.start();
+        System.out.println("校园拼车已启动： http://127.0.0.1:" + port);
+    }
+
+    // ---------------- 工具 ----------------
+
+    static class J {
+        static String str(Object o) { return o == null ? "" : o.toString().trim(); }
+        static long num(Object o) { return o instanceof Number ? ((Number) o).longValue() : Long.parseLong(str(o)); }
+        static double dbl(Object o) { return o instanceof Number ? ((Number) o).doubleValue() : Double.parseDouble(str(o)); }
+    }
+
+    static String sha256(String s) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] d = md.digest(s.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder();
+            for (byte b : d) sb.append(String.format("%02x", b));
+            return sb.toString();
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    static String token() { return UUID.randomUUID().toString().replace("-", ""); }
+
+    static Map<String, Object> ok(Object data) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("ok", true);
+        m.put("data", data);
+        return m;
+    }
+
+    static Map<String, Object> err(String msg) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("ok", false);
+        m.put("error", msg);
+        return m;
+    }
+
+    static void send(HttpExchange ex, int code, Object body) throws IOException {
+        byte[] bytes = GSON.toJson(body).getBytes(StandardCharsets.UTF_8);
+        ex.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
+        ex.getResponseHeaders().set("Cache-Control", "no-store");
+        ex.sendResponseHeaders(code, bytes.length);
+        try (OutputStream os = ex.getResponseBody()) { os.write(bytes); }
+    }
+
+    static Map<String, Object> body(HttpExchange ex) throws IOException {
+        try (InputStream in = ex.getRequestBody()) {
+            ByteArrayOutputStream bo = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+            String s = bo.toString(StandardCharsets.UTF_8);
+            if (s.isBlank()) return new HashMap<>();
+            return GSON.fromJson(s, Map.class);
+        }
+    }
+
+    static Map<String, String> query(HttpExchange ex) {
+        Map<String, String> q = new HashMap<>();
+        String raw = ex.getRequestURI().getRawQuery();
+        if (raw == null) return q;
+        for (String pair : raw.split("&")) {
+            int i = pair.indexOf('=');
+            if (i < 0) continue;
+            q.put(URLDecoder.decode(pair.substring(0, i), StandardCharsets.UTF_8),
+                    URLDecoder.decode(pair.substring(i + 1), StandardCharsets.UTF_8));
+        }
+        return q;
+    }
+
+    static Long auth(HttpExchange ex) {
+        String h = ex.getRequestHeaders().getFirst("Authorization");
+        if (h == null) return null;
+        if (h.startsWith("Bearer ")) h = h.substring(7);
+        return SESSIONS.get(h.trim());
+    }
+
+    // ---------------- 静态文件 ----------------
+
+    static class Static implements HttpHandler {
+        final Path root;
+        Static(Path root) { this.root = root; }
+
+        public void handle(HttpExchange ex) throws IOException {
+            String path = ex.getRequestURI().getPath();
+            if (path.equals("/")) path = "/index.html";
+            Path f = root.resolve(path.substring(1)).normalize();
+            if (!f.startsWith(root) || !Files.isRegularFile(f)) {
+                byte[] notFound = "页面不存在".getBytes(StandardCharsets.UTF_8);
+                ex.sendResponseHeaders(404, notFound.length);
+                try (OutputStream os = ex.getResponseBody()) { os.write(notFound); }
+                return;
+            }
+            String name = f.getFileName().toString();
+            String type = name.endsWith(".css") ? "text/css; charset=utf-8"
+                    : name.endsWith(".js") ? "application/javascript; charset=utf-8"
+                    : name.endsWith(".png") ? "image/png"
+                    : "text/html; charset=utf-8";
+            byte[] bytes = Files.readAllBytes(f);
+            ex.getResponseHeaders().set("Content-Type", type);
+            ex.sendResponseHeaders(200, bytes.length);
+            try (OutputStream os = ex.getResponseBody()) { os.write(bytes); }
+        }
+    }
+
+    // ---------------- API ----------------
+
+    static class Api implements HttpHandler {
+        public void handle(HttpExchange ex) throws IOException {
+            String method = ex.getRequestMethod();
+            String path = ex.getRequestURI().getPath();
+            try {
+                route(ex, method, path);
+            } catch (IllegalArgumentException e) {
+                send(ex, 400, err(e.getMessage()));
+            } catch (Exception e) {
+                e.printStackTrace();
+                send(ex, 500, err("服务器出错了：" + e.getClass().getSimpleName()));
+            } finally {
+                ex.close();
+            }
+        }
+
+        void route(HttpExchange ex, String method, String path) throws Exception {
+            if (path.equals("/api/register") && method.equals("POST")) { register(ex); return; }
+            if (path.equals("/api/login") && method.equals("POST")) { login(ex); return; }
+            if (path.equals("/api/logout") && method.equals("POST")) { logout(ex); return; }
+            if (path.equals("/api/me") && method.equals("GET")) { me(ex); return; }
+            if (path.equals("/api/stats") && method.equals("GET")) { stats(ex); return; }
+            if (path.equals("/api/rides") && method.equals("GET")) { listRides(ex); return; }
+            if (path.equals("/api/rides") && method.equals("POST")) { createRide(ex); return; }
+            if (path.equals("/api/rides/mine") && method.equals("GET")) { myRides(ex); return; }
+
+            if (path.matches("/api/rides/\\d+") && method.equals("GET")) {
+                long id = Long.parseLong(path.substring("/api/rides/".length()));
+                rideDetail(ex, id);
+                return;
+            }
+            if (path.matches("/api/rides/\\d+/apply") && method.equals("POST")) {
+                long id = Long.parseLong(path.split("/")[3]);
+                apply(ex, id);
+                return;
+            }
+            if (path.matches("/api/rides/\\d+/cancel") && method.equals("POST")) {
+                long id = Long.parseLong(path.split("/")[3]);
+                cancelRide(ex, id);
+                return;
+            }
+            if (path.matches("/api/applications/\\d+/decide") && method.equals("POST")) {
+                long id = Long.parseLong(path.split("/")[3]);
+                decide(ex, id);
+                return;
+            }
+            if (path.matches("/api/applications/\\d+/cancel") && method.equals("POST")) {
+                long id = Long.parseLong(path.split("/")[3]);
+                cancelApplication(ex, id);
+                return;
+            }
+            if (path.equals("/api/applications/mine") && method.equals("GET")) { myApplications(ex); return; }
+            if (path.equals("/api/applications/received") && method.equals("GET")) { received(ex); return; }
+            send(ex, 404, err("接口不存在"));
+        }
+
+        // 注册
+        void register(HttpExchange ex) throws Exception {
+            Map<String, Object> b = body(ex);
+            String phone = J.str(b.get("phone"));
+            String name = J.str(b.get("name"));
+            String pwd = J.str(b.get("password"));
+            if (!phone.matches("1\\d{10}")) throw new IllegalArgumentException("手机号要 11 位");
+            if (name.length() < 1 || name.length() > 16) throw new IllegalArgumentException("名字 1-16 个字");
+            if (pwd.length() < 6) throw new IllegalArgumentException("密码至少 6 位");
+            if (db.userByPhone(phone) != null) throw new IllegalArgumentException("这个手机号已经注册了");
+
+            String salt = UUID.randomUUID().toString().substring(0, 8);
+            long id = db.createUser(phone, name, salt, sha256(salt + pwd));
+            String t = token();
+            SESSIONS.put(t, id);
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("token", t);
+            out.put("user", db.user(id));
+            send(ex, 200, ok(out));
+        }
+
+        void login(HttpExchange ex) throws Exception {
+            Map<String, Object> b = body(ex);
+            String phone = J.str(b.get("phone"));
+            String pwd = J.str(b.get("password"));
+            Map<String, Object> u = db.userByPhone(phone);
+            if (u == null) throw new IllegalArgumentException("手机号或密码不对");
+            String salt = (String) u.get("salt");
+            if (!sha256(salt + pwd).equals(u.get("pwd"))) throw new IllegalArgumentException("手机号或密码不对");
+            String t = token();
+            SESSIONS.put(t, ((Number) u.get("id")).longValue());
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("token", t);
+            out.put("user", db.user(((Number) u.get("id")).longValue()));
+            send(ex, 200, ok(out));
+        }
+
+        void logout(HttpExchange ex) throws Exception {
+            String h = ex.getRequestHeaders().getFirst("Authorization");
+            if (h != null) SESSIONS.remove(h.replace("Bearer ", "").trim());
+            send(ex, 200, ok(true));
+        }
+
+        void me(HttpExchange ex) throws Exception {
+            Long uid = auth(ex);
+            if (uid == null) throw new IllegalArgumentException("请先登录");
+            send(ex, 200, ok(db.user(uid)));
+        }
+
+        void stats(HttpExchange ex) throws Exception {
+            Map<String, Object> s = new LinkedHashMap<>();
+            s.put("todayRides", db.countTodayRides());
+            s.put("openRides", db.countOpenRides());
+            s.put("users", db.countUsers());
+            send(ex, 200, ok(s));
+        }
+
+        void listRides(HttpExchange ex) throws Exception {
+            Map<String, String> q = query(ex);
+            List<Map<String, Object>> list = db.searchRides(q.getOrDefault("from", ""),
+                    q.getOrDefault("to", ""), q.getOrDefault("date", ""));
+            send(ex, 200, ok(list));
+        }
+
+        void createRide(HttpExchange ex) throws Exception {
+            Long uid = auth(ex);
+            if (uid == null) throw new IllegalArgumentException("请先登录");
+            Map<String, Object> b = body(ex);
+            String from = J.str(b.get("from"));
+            String to = J.str(b.get("to"));
+            String time = J.str(b.get("time"));
+            int seats = (int) J.num(b.getOrDefault("seats", 3));
+            double fare = J.dbl(b.getOrDefault("fare", 0));
+            String note = J.str(b.get("note"));
+
+            if (from.isEmpty() || to.isEmpty()) throw new IllegalArgumentException("出发地和目的地都要填");
+            if (from.equals(to)) throw new IllegalArgumentException("出发地和目的地一样，不用拼车吧");
+            if (!time.matches("\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}")) throw new IllegalArgumentException("时间格式不对");
+            if (seats < 1 || seats > 6) throw new IllegalArgumentException("空位 1-6 个");
+            if (fare < 0 || fare > 999) throw new IllegalArgumentException("费用填 0-999");
+
+            long id = db.createRide(uid, from, to, time, seats, fare, note);
+            send(ex, 200, ok(db.ride(id)));
+        }
+
+        void myRides(HttpExchange ex) throws Exception {
+            Long uid = auth(ex);
+            if (uid == null) throw new IllegalArgumentException("请先登录");
+            send(ex, 200, ok(db.ridesByDriver(uid)));
+        }
+
+        void rideDetail(HttpExchange ex, long id) throws Exception {
+            Map<String, Object> r = db.ride(id);
+            if (r == null) throw new IllegalArgumentException("没有这趟车");
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("ride", r);
+            out.put("applications", db.applicationsOfRide(id));
+            send(ex, 200, ok(out));
+        }
+
+        void apply(HttpExchange ex, long rideId) throws Exception {
+            Long uid = auth(ex);
+            if (uid == null) throw new IllegalArgumentException("请先登录");
+            Map<String, Object> r = db.ride(rideId);
+            if (r == null) throw new IllegalArgumentException("没有这趟车");
+            if (((Number) r.get("driverId")).longValue() == uid) throw new IllegalArgumentException("自己的车不用申请");
+            if (!"open".equals(r.get("status"))) throw new IllegalArgumentException("这趟车已经满了或取消了");
+            Map<String, Object> exist = db.application(rideId, uid);
+            if (exist != null && !"cancelled".equals(exist.get("status")) && !"rejected".equals(exist.get("status")))
+                throw new IllegalArgumentException("你已经申请过了");
+            db.apply(rideId, uid);
+            send(ex, 200, ok(true));
+        }
+
+        void decide(HttpExchange ex, long appId) throws Exception {
+            Long uid = auth(ex);
+            if (uid == null) throw new IllegalArgumentException("请先登录");
+            Map<String, Object> a = db.applicationById(appId);
+            if (a == null) throw new IllegalArgumentException("没有这条申请");
+            Map<String, Object> r = db.ride(((Number) a.get("rideId")).longValue());
+            if (((Number) r.get("driverId")).longValue() != uid) throw new IllegalArgumentException("这趟车不是你的");
+            if (!"pending".equals(a.get("status"))) throw new IllegalArgumentException("这条申请已经处理过了");
+
+            Map<String, Object> b = body(ex);
+            boolean accept = Boolean.TRUE.equals(b.get("accept"));
+            if (accept) {
+                if (((Number) r.get("seatsLeft")).intValue() <= 0) throw new IllegalArgumentException("座位已经满了");
+                db.setApplication(appId, "accepted");
+                db.takeSeat(((Number) r.get("id")).longValue());
+            } else {
+                db.setApplication(appId, "rejected");
+            }
+            send(ex, 200, ok(db.ride(((Number) r.get("id")).longValue())));
+        }
+
+        void cancelRide(HttpExchange ex, long rideId) throws Exception {
+            Long uid = auth(ex);
+            if (uid == null) throw new IllegalArgumentException("请先登录");
+            Map<String, Object> r = db.ride(rideId);
+            if (r == null) throw new IllegalArgumentException("没有这趟车");
+            if (((Number) r.get("driverId")).longValue() != uid) throw new IllegalArgumentException("这趟车不是你的");
+            db.cancelRide(rideId);
+            send(ex, 200, ok(true));
+        }
+
+        void myApplications(HttpExchange ex) throws Exception {
+            Long uid = auth(ex);
+            if (uid == null) throw new IllegalArgumentException("请先登录");
+            send(ex, 200, ok(db.applicationsByPassenger(uid)));
+        }
+
+        void received(HttpExchange ex) throws Exception {
+            Long uid = auth(ex);
+            if (uid == null) throw new IllegalArgumentException("请先登录");
+            send(ex, 200, ok(db.receivedByDriver(uid)));
+        }
+
+        void cancelApplication(HttpExchange ex, long appId) throws Exception {
+            Long uid = auth(ex);
+            if (uid == null) throw new IllegalArgumentException("请先登录");
+            Map<String, Object> a = db.applicationById(appId);
+            if (a == null) throw new IllegalArgumentException("没有这条申请");
+            if (((Number) a.get("passengerId")).longValue() != uid) throw new IllegalArgumentException("这不是你的申请");
+            if ("cancelled".equals(a.get("status"))) throw new IllegalArgumentException("已经取消过了");
+            boolean wasAccepted = "accepted".equals(a.get("status"));
+            db.setApplication(appId, "cancelled");
+            if (wasAccepted) db.freeSeat(((Number) a.get("rideId")).longValue());
+            send(ex, 200, ok(true));
+        }
+    }
+
+    // ---------------- 数据层 ----------------
+
+    static class Db {
+        final String file;
+        java.sql.Connection conn;
+
+        Db(String file) { this.file = file; }
+
+        void init() throws Exception {
+            conn = java.sql.DriverManager.getConnection("jdbc:sqlite:" + file);
+            try (java.sql.Statement st = conn.createStatement()) {
+                st.executeUpdate("PRAGMA journal_mode=WAL");
+                st.executeUpdate("CREATE TABLE IF NOT EXISTS users(" +
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT, phone TEXT UNIQUE NOT NULL, name TEXT NOT NULL," +
+                        "salt TEXT NOT NULL, pwd TEXT NOT NULL, created_at TEXT NOT NULL)");
+                st.executeUpdate("CREATE TABLE IF NOT EXISTS rides(" +
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT, driver_id INTEGER NOT NULL," +
+                        "from_place TEXT NOT NULL, to_place TEXT NOT NULL, depart_time TEXT NOT NULL," +
+                        "seats INTEGER NOT NULL, seats_left INTEGER NOT NULL, fare REAL NOT NULL DEFAULT 0," +
+                        "note TEXT, status TEXT NOT NULL DEFAULT 'open', created_at TEXT NOT NULL)");
+                st.executeUpdate("CREATE TABLE IF NOT EXISTS applications(" +
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT, ride_id INTEGER NOT NULL, passenger_id INTEGER NOT NULL," +
+                        "status TEXT NOT NULL DEFAULT 'pending', created_at TEXT NOT NULL," +
+                        "UNIQUE(ride_id, passenger_id))");
+            }
+        }
+
+        static String now() { return java.time.LocalDateTime.now().toString().substring(0, 19); }
+
+        long createUser(String phone, String name, String salt, String pwd) throws Exception {
+            try (java.sql.PreparedStatement ps = conn.prepareStatement(
+                    "INSERT INTO users(phone,name,salt,pwd,created_at) VALUES(?,?,?,?,?)",
+                    java.sql.Statement.RETURN_GENERATED_KEYS)) {
+                ps.setString(1, phone); ps.setString(2, name); ps.setString(3, salt);
+                ps.setString(4, pwd); ps.setString(5, now());
+                ps.executeUpdate();
+                try (java.sql.ResultSet rs = ps.getGeneratedKeys()) { rs.next(); return rs.getLong(1); }
+            }
+        }
+
+        Map<String, Object> userByPhone(String phone) throws Exception {
+            try (java.sql.PreparedStatement ps = conn.prepareStatement("SELECT * FROM users WHERE phone=?")) {
+                ps.setString(1, phone);
+                try (java.sql.ResultSet rs = ps.executeQuery()) {
+                    return rs.next() ? Map.of("id", rs.getLong("id"), "phone", rs.getString("phone"),
+                            "name", rs.getString("name"), "salt", rs.getString("salt"), "pwd", rs.getString("pwd")) : null;
+                }
+            }
+        }
+
+        Map<String, Object> user(long id) throws Exception {
+            try (java.sql.PreparedStatement ps = conn.prepareStatement("SELECT id,phone,name,created_at FROM users WHERE id=?")) {
+                ps.setLong(1, id);
+                try (java.sql.ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) return null;
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("id", rs.getLong("id"));
+                    m.put("phone", rs.getString("phone"));
+                    m.put("name", rs.getString("name"));
+                    m.put("createdAt", rs.getString("created_at"));
+                    return m;
+                }
+            }
+        }
+
+        long createRide(long driver, String from, String to, String time, int seats, double fare, String note) throws Exception {
+            try (java.sql.PreparedStatement ps = conn.prepareStatement(
+                    "INSERT INTO rides(driver_id,from_place,to_place,depart_time,seats,seats_left,fare,note,created_at)" +
+                            " VALUES(?,?,?,?,?,?,?,?,?)", java.sql.Statement.RETURN_GENERATED_KEYS)) {
+                ps.setLong(1, driver); ps.setString(2, from); ps.setString(3, to); ps.setString(4, time);
+                ps.setInt(5, seats); ps.setInt(6, seats); ps.setDouble(7, fare); ps.setString(8, note);
+                ps.setString(9, now());
+                ps.executeUpdate();
+                try (java.sql.ResultSet rs = ps.getGeneratedKeys()) { rs.next(); return rs.getLong(1); }
+            }
+        }
+
+        static Map<String, Object> mapRide(java.sql.ResultSet rs) throws Exception {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", rs.getLong("id"));
+            m.put("driverId", rs.getLong("driver_id"));
+            m.put("driverName", rs.getString("driver_name"));
+            m.put("from", rs.getString("from_place"));
+            m.put("to", rs.getString("to_place"));
+            m.put("time", rs.getString("depart_time"));
+            m.put("seats", rs.getInt("seats"));
+            m.put("seatsLeft", rs.getInt("seats_left"));
+            m.put("fare", rs.getDouble("fare"));
+            m.put("note", rs.getString("note"));
+            m.put("status", rs.getString("status"));
+            m.put("createdAt", rs.getString("created_at"));
+            return m;
+        }
+
+        Map<String, Object> ride(long id) throws Exception {
+            String sql = "SELECT r.*, u.name AS driver_name FROM rides r JOIN users u ON u.id=r.driver_id WHERE r.id=?";
+            try (java.sql.PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setLong(1, id);
+                try (java.sql.ResultSet rs = ps.executeQuery()) { return rs.next() ? mapRide(rs) : null; }
+            }
+        }
+
+        List<Map<String, Object>> searchRides(String from, String to, String date) throws Exception {
+            StringBuilder sql = new StringBuilder(
+                    "SELECT r.*, u.name AS driver_name FROM rides r JOIN users u ON u.id=r.driver_id" +
+                            " WHERE r.status='open' AND r.depart_time >= ?");
+            List<Object> args = new ArrayList<>();
+            args.add(java.time.LocalDateTime.now().toString().substring(0, 16));
+            if (!from.isBlank()) { sql.append(" AND r.from_place LIKE ?"); args.add("%" + from + "%"); }
+            if (!to.isBlank()) { sql.append(" AND r.to_place LIKE ?"); args.add("%" + to + "%"); }
+            if (!date.isBlank()) { sql.append(" AND r.depart_time LIKE ?"); args.add(date + "%"); }
+            sql.append(" ORDER BY r.depart_time ASC LIMIT 100");
+            try (java.sql.PreparedStatement ps = conn.prepareStatement(sql.toString())) {
+                for (int i = 0; i < args.size(); i++) ps.setObject(i + 1, args.get(i));
+                try (java.sql.ResultSet rs = ps.executeQuery()) {
+                    List<Map<String, Object>> out = new ArrayList<>();
+                    while (rs.next()) out.add(mapRide(rs));
+                    return out;
+                }
+            }
+        }
+
+        List<Map<String, Object>> ridesByDriver(long driver) throws Exception {
+            String sql = "SELECT r.*, u.name AS driver_name FROM rides r JOIN users u ON u.id=r.driver_id" +
+                    " WHERE r.driver_id=? ORDER BY r.depart_time DESC";
+            try (java.sql.PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setLong(1, driver);
+                try (java.sql.ResultSet rs = ps.executeQuery()) {
+                    List<Map<String, Object>> out = new ArrayList<>();
+                    while (rs.next()) out.add(mapRide(rs));
+                    // 每趟车带上收到的申请数
+                    for (Map<String, Object> r : out) {
+                        r.put("pendingCount", countPending(((Number) r.get("id")).longValue()));
+                    }
+                    return out;
+                }
+            }
+        }
+
+        int countPending(long rideId) throws Exception {
+            try (java.sql.PreparedStatement ps = conn.prepareStatement(
+                    "SELECT COUNT(*) FROM applications WHERE ride_id=? AND status='pending'")) {
+                ps.setLong(1, rideId);
+                try (java.sql.ResultSet rs = ps.executeQuery()) { return rs.next() ? rs.getInt(1) : 0; }
+            }
+        }
+
+        void apply(long rideId, long passenger) throws Exception {
+            String sql = "INSERT INTO applications(ride_id,passenger_id,status,created_at) VALUES(?,?,'pending',?)" +
+                    " ON CONFLICT(ride_id,passenger_id) DO UPDATE SET status='pending', created_at=excluded.created_at";
+            try (java.sql.PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setLong(1, rideId); ps.setLong(2, passenger); ps.setString(3, now());
+                ps.executeUpdate();
+            }
+        }
+
+        Map<String, Object> application(long rideId, long passenger) throws Exception {
+            String sql = "SELECT a.*, u.name AS passenger_name FROM applications a JOIN users u ON u.id=a.passenger_id" +
+                    " WHERE a.ride_id=? AND a.passenger_id=?";
+            try (java.sql.PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setLong(1, rideId); ps.setLong(2, passenger);
+                try (java.sql.ResultSet rs = ps.executeQuery()) { return rs.next() ? mapApp(rs) : null; }
+            }
+        }
+
+        Map<String, Object> applicationById(long id) throws Exception {
+            String sql = "SELECT a.*, u.name AS passenger_name FROM applications a JOIN users u ON u.id=a.passenger_id" +
+                    " WHERE a.id=?";
+            try (java.sql.PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setLong(1, id);
+                try (java.sql.ResultSet rs = ps.executeQuery()) { return rs.next() ? mapApp(rs) : null; }
+            }
+        }
+
+        static Map<String, Object> mapApp(java.sql.ResultSet rs) throws Exception {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", rs.getLong("id"));
+            m.put("rideId", rs.getLong("ride_id"));
+            m.put("passengerId", rs.getLong("passenger_id"));
+            m.put("passengerName", rs.getString("passenger_name"));
+            m.put("status", rs.getString("status"));
+            m.put("createdAt", rs.getString("created_at"));
+            return m;
+        }
+
+        List<Map<String, Object>> applicationsOfRide(long rideId) throws Exception {
+            String sql = "SELECT a.*, u.name AS passenger_name FROM applications a JOIN users u ON u.id=a.passenger_id" +
+                    " WHERE a.ride_id=? ORDER BY a.created_at ASC";
+            try (java.sql.PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setLong(1, rideId);
+                try (java.sql.ResultSet rs = ps.executeQuery()) {
+                    List<Map<String, Object>> out = new ArrayList<>();
+                    while (rs.next()) out.add(mapApp(rs));
+                    return out;
+                }
+            }
+        }
+
+        List<Map<String, Object>> receivedByDriver(long driver) throws Exception {
+            String sql = "SELECT a.*, u.name AS passenger_name, r.from_place, r.to_place, r.depart_time" +
+                    " FROM applications a JOIN users u ON u.id=a.passenger_id JOIN rides r ON r.id=a.ride_id" +
+                    " WHERE r.driver_id=? ORDER BY a.created_at DESC";
+            try (java.sql.PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setLong(1, driver);
+                try (java.sql.ResultSet rs = ps.executeQuery()) {
+                    List<Map<String, Object>> out = new ArrayList<>();
+                    while (rs.next()) {
+                        Map<String, Object> m = mapApp(rs);
+                        m.put("from", rs.getString("from_place"));
+                        m.put("to", rs.getString("to_place"));
+                        m.put("time", rs.getString("depart_time"));
+                        out.add(m);
+                    }
+                    return out;
+                }
+            }
+        }
+
+        List<Map<String, Object>> applicationsByPassenger(long passenger) throws Exception {
+            String sql = "SELECT a.*, u.name AS passenger_name, r.from_place, r.to_place, r.depart_time, r.status AS ride_status," +
+                    " r.fare, r.driver_id, d.name AS driver_name" +
+                    " FROM applications a JOIN users u ON u.id=a.passenger_id" +
+                    " JOIN rides r ON r.id=a.ride_id JOIN users d ON d.id=r.driver_id" +
+                    " WHERE a.passenger_id=? ORDER BY a.created_at DESC";
+            try (java.sql.PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setLong(1, passenger);
+                try (java.sql.ResultSet rs = ps.executeQuery()) {
+                    List<Map<String, Object>> out = new ArrayList<>();
+                    while (rs.next()) {
+                        Map<String, Object> m = mapApp(rs);
+                        m.put("from", rs.getString("from_place"));
+                        m.put("to", rs.getString("to_place"));
+                        m.put("time", rs.getString("depart_time"));
+                        m.put("fare", rs.getDouble("fare"));
+                        m.put("driverName", rs.getString("driver_name"));
+                        m.put("rideStatus", rs.getString("ride_status"));
+                        out.add(m);
+                    }
+                    return out;
+                }
+            }
+        }
+
+        void setApplication(long id, String status) throws Exception {
+            try (java.sql.PreparedStatement ps = conn.prepareStatement("UPDATE applications SET status=? WHERE id=?")) {
+                ps.setString(1, status); ps.setLong(2, id); ps.executeUpdate();
+            }
+        }
+
+        void takeSeat(long rideId) throws Exception {
+            try (java.sql.PreparedStatement ps = conn.prepareStatement(
+                    "UPDATE rides SET seats_left=seats_left-1, status=CASE WHEN seats_left-1<=0 THEN 'full' ELSE status END" +
+                            " WHERE id=? AND seats_left>0")) {
+                ps.setLong(1, rideId); ps.executeUpdate();
+            }
+        }
+
+        void freeSeat(long rideId) throws Exception {
+            try (java.sql.PreparedStatement ps = conn.prepareStatement(
+                    "UPDATE rides SET seats_left=MIN(seats, seats_left+1), status=CASE WHEN status='full' THEN 'open' ELSE status END" +
+                            " WHERE id=?")) {
+                ps.setLong(1, rideId); ps.executeUpdate();
+            }
+        }
+
+        void cancelRide(long rideId) throws Exception {
+            try (java.sql.PreparedStatement ps = conn.prepareStatement("UPDATE rides SET status='cancelled' WHERE id=?")) {
+                ps.setLong(1, rideId); ps.executeUpdate();
+            }
+            try (java.sql.PreparedStatement ps = conn.prepareStatement(
+                    "UPDATE applications SET status='rejected' WHERE ride_id=? AND status='pending'")) {
+                ps.setLong(1, rideId); ps.executeUpdate();
+            }
+        }
+
+        int countTodayRides() throws Exception {
+            String today = java.time.LocalDate.now().toString();
+            try (java.sql.PreparedStatement ps = conn.prepareStatement(
+                    "SELECT COUNT(*) FROM rides WHERE status='open' AND depart_time LIKE ?")) {
+                ps.setString(1, today + "%");
+                try (java.sql.ResultSet rs = ps.executeQuery()) { return rs.next() ? rs.getInt(1) : 0; }
+            }
+        }
+
+        int countOpenRides() throws Exception {
+            try (java.sql.PreparedStatement ps = conn.prepareStatement("SELECT COUNT(*) FROM rides WHERE status='open'")) {
+                try (java.sql.ResultSet rs = ps.executeQuery()) { return rs.next() ? rs.getInt(1) : 0; }
+            }
+        }
+
+        int countUsers() throws Exception {
+            try (java.sql.PreparedStatement ps = conn.prepareStatement("SELECT COUNT(*) FROM users")) {
+                try (java.sql.ResultSet rs = ps.executeQuery()) { return rs.next() ? rs.getInt(1) : 0; }
+            }
+        }
+    }
+}

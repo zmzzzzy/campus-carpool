@@ -1,0 +1,436 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0f172a">
+<title>校园拼车</title>
+<style>
+  :root {
+    --bg: #0b1220; --card: #141d2f; --card2: #19233a;
+    --line: rgba(255,255,255,.08); --ink: #e8f0ff; --muted: #93a4c4;
+    --brand: #38d39f; --brand2: #2f9cf4; --warn: #ffb454; --bad: #ff6b6b;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink);
+    font-family: -apple-system, "PingFang SC", "Noto Sans SC", sans-serif; height: 100%; }
+  body { padding-bottom: calc(72px + env(safe-area-inset-bottom, 0px)); }
+  header {
+    position: sticky; top: 0; z-index: 5; padding: calc(env(safe-area-inset-top, 0px) + 14px) 16px 12px;
+    background: linear-gradient(180deg, #0b1220 60%, rgba(11,18,32,.86)); backdrop-filter: blur(8px);
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  h1 { font-size: 19px; margin: 0; letter-spacing: .5px; }
+  h1 small { font-size: 11px; color: var(--muted); font-weight: 400; margin-left: 6px; }
+  .who { font-size: 12px; color: var(--muted); }
+  .who b { color: var(--ink); }
+  main { padding: 4px 14px 10px; }
+  .tab { display: none; }
+  .tab.on { display: block; }
+  .card {
+    background: var(--card); border: 1px solid var(--line); border-radius: 16px;
+    padding: 14px; margin-bottom: 12px;
+  }
+  .row { display: flex; gap: 8px; }
+  .row > * { flex: 1; }
+  input, select, textarea {
+    width: 100%; background: var(--card2); border: 1px solid var(--line); color: var(--ink);
+    border-radius: 12px; padding: 11px 12px; font-size: 15px; font-family: inherit;
+  }
+  textarea { resize: none; min-height: 64px; }
+  label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 6px; }
+  button {
+    border: none; border-radius: 12px; padding: 12px 14px; font-size: 15px; font-family: inherit;
+    background: var(--brand2); color: #fff; font-weight: 600;
+  }
+  button:active { transform: scale(.98); }
+  button.ghost { background: transparent; border: 1px solid var(--line); color: var(--ink); font-weight: 400; }
+  button.primary { background: var(--brand); color: #06231a; }
+  button.danger { background: transparent; border: 1px solid rgba(255,107,107,.4); color: var(--bad); }
+  button.small { padding: 8px 12px; font-size: 13px; border-radius: 10px; }
+  button:disabled { opacity: .45; }
+  .route { display: flex; align-items: center; gap: 8px; font-size: 17px; font-weight: 600; }
+  .route .arrow { color: var(--brand); }
+  .meta { color: var(--muted); font-size: 12.5px; margin-top: 8px; display: flex; gap: 10px; flex-wrap: wrap; }
+  .meta b { color: var(--ink); font-weight: 500; }
+  .fare { color: var(--warn); font-weight: 600; }
+  .seat { color: var(--brand); }
+  .empty { color: var(--muted); text-align: center; padding: 42px 10px; font-size: 14px; }
+  .pills { display: flex; gap: 8px; margin: 2px 0 12px; overflow-x: auto; }
+  .pills button { flex: none; background: var(--card); border: 1px solid var(--line); color: var(--muted);
+    padding: 8px 12px; font-size: 13px; font-weight: 400; }
+  .pills button.on { background: rgba(56,211,159,.14); border-color: rgba(56,211,159,.4); color: var(--brand); }
+  .tag { font-size: 11px; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+  .tag.pending { color: var(--warn); border-color: rgba(255,180,84,.4); }
+  .tag.accepted { color: var(--brand); border-color: rgba(56,211,159,.4); }
+  .tag.rejected, .tag.cancelled { color: var(--muted); }
+  nav {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 10;
+    display: flex; padding: 8px 10px calc(8px + env(safe-area-inset-bottom, 0px));
+    background: rgba(11,18,32,.94); border-top: 1px solid var(--line); backdrop-filter: blur(10px);
+  }
+  nav button {
+    flex: 1; background: transparent; color: var(--muted); font-size: 12px; font-weight: 400;
+    display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 6px 0;
+  }
+  nav button i { font-size: 18px; font-style: normal; }
+  nav button.on { color: var(--brand); }
+  .sheet {
+    position: fixed; inset: 0; background: rgba(4,8,16,.6); backdrop-filter: blur(3px);
+    display: none; align-items: flex-end; z-index: 20;
+  }
+  .sheet.on { display: flex; }
+  .sheet > div {
+    width: 100%; background: var(--card); border-radius: 20px 20px 0 0; padding: 18px 16px calc(18px + env(safe-area-inset-bottom, 0px));
+    max-height: 92vh; overflow-y: auto;
+  }
+  .sheet h2 { margin: 0 0 4px; font-size: 17px; }
+  .sheet p.hint { color: var(--muted); font-size: 12.5px; margin: 0 0 12px; }
+  .err { color: var(--bad); font-size: 13px; min-height: 18px; margin-top: 8px; }
+  .toast {
+    position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%);
+    background: rgba(20,29,47,.96); border: 1px solid var(--line); color: var(--ink);
+    padding: 10px 16px; border-radius: 999px; font-size: 13px; opacity: 0; transition: .2s; pointer-events: none;
+    z-index: 30; white-space: nowrap;
+  }
+  .toast.on { opacity: 1; }
+  .stat { display: flex; gap: 10px; margin-bottom: 12px; }
+  .stat div { flex: 1; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px; }
+  .stat b { display: block; font-size: 20px; }
+  .stat span { color: var(--muted); font-size: 11.5px; }
+  .sec { color: var(--muted); font-size: 12px; margin: 18px 2px 8px; letter-spacing: .5px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>校园拼车<small>顺风车</small></h1>
+  <div class="who" id="who">未登录</div>
+</header>
+
+<main>
+  <!-- 找车 -->
+  <section class="tab on" id="tab-find">
+    <div class="card">
+      <div class="row">
+        <input id="fFrom" placeholder="从哪走（如：南区）">
+        <input id="fTo" placeholder="去哪（如：高铁站）">
+      </div>
+      <label>出发日期（可不填）</label>
+      <input id="fDate" type="date">
+      <div style="height:10px"></div>
+      <button class="primary" onclick="search()">找车</button>
+    </div>
+    <div id="rideList"></div>
+  </section>
+
+  <!-- 发车 -->
+  <section class="tab" id="tab-post">
+    <div class="card">
+      <label>出发地</label>
+      <input id="pFrom" placeholder="如：南区宿舍">
+      <label>目的地</label>
+      <input id="pTo" placeholder="如：高铁站">
+      <label>出发时间</label>
+      <input id="pTime" type="datetime-local">
+      <div class="row">
+        <div><label>空位数</label><input id="pSeats" type="number" min="1" max="6" value="3"></div>
+        <div><label>每人费用（元）</label><input id="pFare" type="number" min="0" step="0.5" value="0"></div>
+      </div>
+      <label>备注</label>
+      <textarea id="pNote" placeholder="行李多不多、能不能等人、车牌尾号之类"></textarea>
+      <div style="height:12px"></div>
+      <button class="primary" onclick="publish()">发布行程</button>
+    </div>
+  </section>
+
+  <!-- 我的 -->
+  <section class="tab" id="tab-me">
+    <div class="stat" id="stat"></div>
+    <div class="pills">
+      <button class="on" id="pillPub" onclick="switchMine('pub')">我发布的</button>
+      <button id="pillApp" onclick="switchMine('app')">我申请的</button>
+      <button class="ghost" onclick="logout()" style="flex:none">退出</button>
+    </div>
+    <div id="mineList"></div>
+  </section>
+</main>
+
+<nav>
+  <button class="on" id="nav-find" onclick="tab('find')"><i>🔎</i>找车</button>
+  <button id="nav-post" onclick="tab('post')"><i>🚗</i>发车</button>
+  <button id="nav-me" onclick="tab('me')"><i>🙋</i>我的</button>
+</nav>
+
+<div class="sheet" id="auth">
+  <div>
+    <h2>登录 / 注册</h2>
+    <p class="hint">用手机号登录，没注册过会自动注册</p>
+    <label>手机号</label>
+    <input id="aPhone" inputmode="numeric" maxlength="11" placeholder="11 位手机号">
+    <label>名字</label>
+    <input id="aName" maxlength="16" placeholder="怎么称呼你">
+    <label>密码</label>
+    <input id="aPwd" type="password" placeholder="至少 6 位">
+    <div class="err" id="authErr"></div>
+    <div class="row">
+      <button class="ghost" onclick="doLogin()">登录</button>
+      <button class="primary" onclick="doRegister()">注册</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let token = localStorage.getItem('carpool.token') || '';
+let me = null;
+let mineTab = 'pub';
+
+function toast(msg) {
+  const t = $('toast');
+  t.textContent = msg; t.classList.add('on');
+  clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('on'), 1800);
+}
+
+async function api(path, opts = {}) {
+  const res = await fetch('/api' + path, {
+    method: opts.method || 'GET',
+    headers: Object.assign({ 'Content-Type': 'application/json' }, token ? { Authorization: 'Bearer ' + token } : {}),
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  const j = await res.json().catch(() => ({ ok: false, error: '返回格式不对' }));
+  if (!j.ok) throw new Error(j.error || '出错了');
+  return j.data;
+}
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function fmtTime(t) {
+  if (!t) return '';
+  const d = new Date(t);
+  const w = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][d.getDay()];
+  const p = (n) => String(n).padStart(2, '0');
+  return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + w + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+}
+
+const STATUS = { pending: '待同意', accepted: '已同意', rejected: '已拒绝', cancelled: '已取消' };
+
+// ---------- 登录态 ----------
+async function boot() {
+  if (!token) { $('auth').classList.add('on'); return; }
+  try {
+    me = await api('/me');
+    $('who').innerHTML = '你好，<b>' + esc(me.name) + '</b>';
+    search();
+    loadStats();
+  } catch (e) {
+    token = ''; localStorage.removeItem('carpool.token');
+    $('auth').classList.add('on');
+  }
+}
+
+function setToken(t, user) {
+  token = t; me = user;
+  localStorage.setItem('carpool.token', t);
+  $('who').innerHTML = '你好，<b>' + esc(user.name) + '</b>';
+  $('auth').classList.remove('on');
+  $('authErr').textContent = '';
+  search(); loadStats();
+}
+
+async function doLogin() {
+  try {
+    const d = await api('/login', { method: 'POST', body: { phone: $('aPhone').value.trim(), password: $('aPwd').value } });
+    setToken(d.token, d.user);
+    toast('登录成功');
+  } catch (e) { $('authErr').textContent = e.message; }
+}
+
+async function doRegister() {
+  try {
+    const d = await api('/register', { method: 'POST', body: { phone: $('aPhone').value.trim(), name: $('aName').value.trim(), password: $('aPwd').value } });
+    setToken(d.token, d.user);
+    toast('注册好了');
+  } catch (e) { $('authErr').textContent = e.message; }
+}
+
+function logout() {
+  api('/logout', { method: 'POST' }).catch(() => {});
+  token = ''; me = null; localStorage.removeItem('carpool.token');
+  $('who').textContent = '未登录'; $('auth').classList.add('on');
+  $('rideList').innerHTML = ''; $('mineList').innerHTML = '';
+}
+
+// ---------- 标签 ----------
+function tab(name) {
+  ['find', 'post', 'me'].forEach((k) => {
+    $('tab-' + k).classList.toggle('on', k === name);
+    $('nav-' + k).classList.toggle('on', k === name);
+  });
+  if (name === 'me') loadMine();
+  if (name === 'find') search();
+}
+
+function switchMine(which) {
+  mineTab = which;
+  $('pillPub').classList.toggle('on', which === 'pub');
+  $('pillApp').classList.toggle('on', which === 'app');
+  loadMine();
+}
+
+// ---------- 找车 ----------
+async function search() {
+  if (!token) return;
+  const p = new URLSearchParams();
+  if ($('fFrom').value.trim()) p.set('from', $('fFrom').value.trim());
+  if ($('fTo').value.trim()) p.set('to', $('fTo').value.trim());
+  if ($('fDate').value) p.set('date', $('fDate').value);
+  try {
+    const list = await api('/rides?' + p.toString());
+    renderRides(list);
+  } catch (e) { toast(e.message); }
+}
+
+function renderRides(list) {
+  if (!list.length) { $('rideList').innerHTML = '<div class="empty">这会儿没有顺路的车<br>换个时间或者自己发一趟？</div>'; return; }
+  $('rideList').innerHTML = list.map((r) => `
+    <div class="card">
+      <div class="route">${esc(r.from)} <span class="arrow">→</span> ${esc(r.to)}</div>
+      <div class="meta">
+        <span>🕒 <b>${esc(fmtTime(r.time))}</b></span>
+        <span class="seat">🪑 还剩 ${r.seatsLeft} 个</span>
+        <span class="fare">${r.fare > 0 ? '¥' + r.fare + '/人' : '免费'}</span>
+      </div>
+      ${r.note ? `<div class="meta">📝 ${esc(r.note)}</div>` : ''}
+      <div class="meta"><span>车主：${esc(r.driverName)}</span></div>
+      <div style="height:10px"></div>
+      <button class="primary" onclick="applyRide(${r.id})">申请捎一个</button>
+    </div>`).join('');
+}
+
+async function applyRide(id) {
+  try { await api('/rides/' + id + '/apply', { method: 'POST' }); toast('已申请，等车主同意'); search(); }
+  catch (e) { toast(e.message); }
+}
+
+// ---------- 发车 ----------
+async function publish() {
+  const body = {
+    from: $('pFrom').value.trim(),
+    to: $('pTo').value.trim(),
+    time: $('pTime').value,
+    seats: $('pSeats').value,
+    fare: $('pFare').value,
+    note: $('pNote').value.trim(),
+  };
+  try {
+    await api('/rides', { method: 'POST', body });
+    toast('发布成功');
+    $('pFrom').value = ''; $('pTo').value = ''; $('pNote').value = '';
+    switchMine('pub'); tab('me');
+  } catch (e) { toast(e.message); }
+}
+
+// ---------- 我的 ----------
+async function loadStats() {
+  try {
+    const s = await api('/stats');
+    $('stat').innerHTML = `
+      <div><b>${s.todayRides}</b><span>今天还能拼</span></div>
+      <div><b>${s.openRides}</b><span>在招人的车</span></div>
+      <div><b>${s.users}</b><span>个同学</span></div>`;
+  } catch (e) {}
+}
+
+async function loadMine() {
+  if (!token) return;
+  try {
+    if (mineTab === 'pub') {
+      const list = await api('/rides/mine');
+      $('mineList').innerHTML = list.length ? list.map((r) => `
+        <div class="card">
+          <div class="route">${esc(r.from)} <span class="arrow">→</span> ${esc(r.to)}</div>
+          <div class="meta">
+            <span>🕒 ${esc(fmtTime(r.time))}</span>
+            <span class="seat">${r.seatsLeft}/${r.seats} 空位</span>
+            <span class="fare">${r.fare > 0 ? '¥' + r.fare + '/人' : '免费'}</span>
+            <span class="tag ${r.status}">${r.status === 'open' ? '招人中' : r.status === 'full' ? '已满' : '已取消'}</span>
+          </div>
+          ${r.pendingCount > 0 ? `<div class="meta">🔔 有 ${r.pendingCount} 个人在等</div>` : ''}
+          <div style="height:10px"></div>
+          <div class="row">
+            <button class="small ghost" onclick="openRide(${r.id})">看申请</button>
+            ${r.status !== 'cancelled' ? `<button class="small danger" onclick="cancelRide(${r.id})">取消这趟</button>` : ''}
+          </div>
+        </div>`).join('') : '<div class="empty">还没发过车</div>';
+    } else {
+      const list = await api('/applications/mine');
+      $('mineList').innerHTML = list.length ? list.map((a) => `
+        <div class="card">
+          <div class="route">${esc(a.from)} <span class="arrow">→</span> ${esc(a.to)}</div>
+          <div class="meta">
+            <span>🕒 ${esc(fmtTime(a.time))}</span>
+            <span>车主：${esc(a.driverName)}</span>
+            <span class="tag ${a.status}">${STATUS[a.status] || a.status}</span>
+          </div>
+          ${a.status === 'pending' || a.status === 'accepted'
+            ? `<div style="height:10px"></div><button class="small danger" onclick="cancelApp(${a.id})">取消申请</button>` : ''}
+        </div>`).join('') : '<div class="empty">还没申请过别人的车</div>';
+    }
+  } catch (e) { toast(e.message); }
+}
+
+async function openRide(id) {
+  try {
+    const d = await api('/rides/' + id);
+    const apps = d.applications || [];
+    const box = document.createElement('div');
+    box.className = 'sheet on';
+    box.innerHTML = `<div>
+      <h2>${esc(d.ride.from)} → ${esc(d.ride.to)}</h2>
+      <p class="hint">${esc(fmtTime(d.ride.time))} · 剩 ${d.ride.seatsLeft} 个位置</p>
+      ${apps.length ? apps.map((a) => `
+        <div class="card" style="margin-bottom:10px">
+          <div class="meta" style="margin:0 0 8px">${esc(a.passengerName)} <span class="tag ${a.status}">${STATUS[a.status] || a.status}</span></div>
+          ${a.status === 'pending' ? `<div class="row">
+            <button class="small primary" onclick="decide(${a.id},true,this)">同意</button>
+            <button class="small ghost" onclick="decide(${a.id},false,this)">拒绝</button>
+          </div>` : ''}
+        </div>`).join('') : '<div class="empty">还没有人申请</div>'}
+      <div style="height:12px"></div>
+      <button class="ghost" onclick="this.closest('.sheet').remove()">关闭</button>
+    </div>`;
+    box.addEventListener('click', (e) => { if (e.target === box) box.remove(); });
+    document.body.appendChild(box);
+  } catch (e) { toast(e.message); }
+}
+
+async function decide(appId, accept, btn) {
+  try {
+    await api('/applications/' + appId + '/decide', { method: 'POST', body: { accept } });
+    toast(accept ? '已同意' : '已拒绝');
+    const sheet = btn.closest('.sheet'); if (sheet) sheet.remove();
+    loadMine();
+  } catch (e) { toast(e.message); }
+}
+
+async function cancelRide(id) {
+  if (!confirm('确定取消这趟车？已经同意的人会被通知落空')) return;
+  try { await api('/rides/' + id + '/cancel', { method: 'POST' }); toast('已取消'); loadMine(); }
+  catch (e) { toast(e.message); }
+}
+
+async function cancelApp(id) {
+  if (!confirm('确定取消这条申请？')) return;
+  try { await api('/applications/' + id + '/cancel', { method: 'POST' }); toast('已取消'); loadMine(); }
+  catch (e) { toast(e.message); }
+}
+
+$('pTime').value = new Date(Date.now() + 3600e3 - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+boot();
+</script>
+</body>
+</html>
