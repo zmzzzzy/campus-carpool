@@ -348,8 +348,7 @@ async function sendCode() {
   const phone = $('rPhone').value.trim();
   if (!/^1\d{10}$/.test(phone)) { $('regErr').textContent = '先填 11 位手机号'; return; }
   try {
-    const email = $('rEmail').value.trim();
-    const d = await api('/sms/code', { method: 'POST', body: { phone, email } });
+    const d = await api('/sms/code', { method: 'POST', body: { phone } });
     if (d.channel === 'push') {
       showSms('验证码已推送到手机通知（ntfy 主题 ' + d.topic + '），5 分钟内有效。');
     } else if (d.channel === 'email') {
