@@ -214,7 +214,7 @@
 </div>
 
 <div class="sms" id="sms">
-  <div class="sms-head">📩 新短信（模拟）</div>
+  <div class="sms-head">📩 验证码</div>
   <div class="sms-body" id="smsBody"></div>
   <button class="small ghost" onclick="document.getElementById('sms').classList.remove('on')">知道了</button>
 </div>
@@ -349,14 +349,19 @@ async function sendCode() {
   if (!/^1\d{10}$/.test(phone)) { $('regErr').textContent = '先填 11 位手机号'; return; }
   try {
     const d = await api('/sms/code', { method: 'POST', body: { phone } });
-    if (d.channel === 'push') {
+    if (d.code) {
+      showSms('【校园拼车】验证码：' + d.code + '（5 分钟内有效）');
+      $('rCode').value = d.code;
+    } else if (d.channel === 'push') {
       showSms('验证码已推送到手机通知（ntfy 主题 ' + d.topic + '），5 分钟内有效。');
+      $('rCode').value = '';
     } else if (d.channel === 'email') {
       showSms('验证码已发送到 ' + d.email + '，5 分钟内有效。');
+      $('rCode').value = '';
     } else {
       showSms(d.smsText || '【校园拼车】验证码已发送');
+      $('rCode').value = '';
     }
-    $('rCode').value = '';
     let left = 60;
     $('btnCode').disabled = true;
     clearInterval(codeTimer);

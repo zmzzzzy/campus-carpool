@@ -293,6 +293,8 @@ public class Main {
                 System.out.println("[推送] " + phone + " 验证码 " + code + " -> ntfy/" + ntfyTopic);
                 out.put("channel", "push");
                 out.put("topic", ntfyTopic);
+                out.put("code", code);   // 演示环境：页面直接显示，同时推送
+
                 send(ex, 200, ok(out));
                 return;
             }
@@ -312,12 +314,14 @@ public class Main {
                 System.out.println("[邮件] " + phone + " -> " + email + " 验证码 " + code);
                 out.put("channel", "email");
                 out.put("email", mask(email));
+                out.put("code", code);
                 send(ex, 200, ok(out));
                 return;
             }
 
             System.out.println("[短信·模拟] " + phone + " 验证码 " + code + "（5 分钟有效）");
             out.put("channel", "mock");
+            out.put("code", code);
             out.put("smsText", "【校园拼车】验证码 " + code + "，5 分钟内有效。请勿告诉他人。");
             send(ex, 200, ok(out));
             return;
