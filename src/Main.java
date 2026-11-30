@@ -481,12 +481,44 @@ public class Main {
             if (countUsers() > 0) return;
             String salt = "demoseed";
             String pwd = sha256(salt + "123456");
-            long a = createUser("13800000001", "小林", salt, pwd);
-            long b = createUser("13800000002", "小周", salt, pwd);
-            java.time.LocalDateTime t1 = java.time.LocalDateTime.now().plusDays(1).withHour(8).withMinute(30);
-            java.time.LocalDateTime t2 = java.time.LocalDateTime.now().plusDays(2).withHour(14).withMinute(0);
-            createRide(a, "南区宿舍", "高铁站", t1.toString().substring(0, 16), 3, 15, "后备箱能放两个箱子");
-            createRide(b, "东门", "机场", t2.toString().substring(0, 16), 2, 40, "走高速，一个半小时");
+
+            // 8 个同学，密码都是 123456
+            String[][] people = {
+                    {"13800000001", "小林"},
+                    {"13800000002", "小周"},
+                    {"13800000003", "陈静"},
+                    {"13800000004", "王浩"},
+                    {"13800000005", "李思远"},
+                    {"13800000006", "赵一诺"},
+                    {"13800000007", "孙嘉"},
+                    {"13800000008", "黄子轩"},
+            };
+            long[] ids = new long[people.length];
+            for (int i = 0; i < people.length; i++) {
+                ids[i] = createUser(people[i][0], people[i][1], salt, pwd);
+            }
+
+            // 行程：出发地、目的地、第几天、几点、空位、费用、备注
+            Object[][] rides = {
+                    {0, "南区宿舍", "高铁站", 1, 8, 3, 15.0, "后备箱能放两个箱子"},
+                    {1, "东门", "机场", 1, 6, 2, 40.0, "走高速，一个半小时"},
+                    {2, "北区食堂", "高铁站", 1, 9, 4, 12.0, "路上可以顺带买杯奶茶"},
+                    {3, "学校南门", "市区万达", 2, 14, 6, 10.0, "下午去逛街的可以拼"},
+                    {4, "西区宿舍", "火车站", 2, 7, 3, 8.0, "赶 9 点的车，别迟到"},
+                    {5, "东门", "南站", 2, 18, 2, 20.0, "晚上回市区"},
+                    {6, "北门", "汽车站", 3, 10, 4, 6.0, "顺路带一下，不收钱也行"},
+                    {7, "南区宿舍", "市中心", 3, 19, 3, 12.0, "看完电影一起回来"},
+                    {2, "校医院", "市区医院", 1, 15, 2, 0.0, "免费，顺路"},
+                    {5, "图书馆", "高铁站", 2, 12, 5, 14.0, "中午出发，能放行李"},
+            };
+            for (Object[] r : rides) {
+                int driver = (int) r[0];
+                java.time.LocalDateTime t = java.time.LocalDate.now()
+                        .plusDays((int) r[3])
+                        .atTime((int) r[4], 0);
+                createRide(ids[driver], (String) r[1], (String) r[2],
+                        t.toString().substring(0, 16), (int) r[5], (double) r[6], (String) r[7]);
+            }
         }
 
         long createUser(String phone, String name, String salt, String pwd) throws Exception {
