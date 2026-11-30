@@ -437,9 +437,13 @@ public class Main {
         void rideDetail(HttpExchange ex, long id) throws Exception {
             Map<String, Object> r = db.ride(id);
             if (r == null) throw new IllegalArgumentException("没有这趟车");
+            Long uid = auth(ex);
+            boolean owner = uid != null && ((Number) r.get("driverId")).longValue() == uid;
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("ride", r);
-            out.put("applications", db.applicationsOfRide(id));
+            // 申请人名单只给车主看
+            out.put("applications", owner ? db.applicationsOfRide(id) : java.util.List.of());
+            out.put("isMine", owner);
             send(ex, 200, ok(out));
         }
 

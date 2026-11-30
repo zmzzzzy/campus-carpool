@@ -423,7 +423,7 @@ async function search() {
 function renderRides(list) {
   if (!list.length) { $('rideList').innerHTML = '<div class="empty">这会儿没有顺路的车<br>换个时间或者自己发一趟？</div>'; return; }
   $('rideList').innerHTML = list.map((r) => `
-    <div class="card">
+    <div class="card" onclick="openDetail(${r.id})" style="cursor:pointer">
       <div class="route">${esc(r.from)} <span class="arrow">→</span> ${esc(r.to)}</div>
       <div class="meta">
         <span>🕒 <b>${esc(fmtTime(r.time))}</b></span>
@@ -432,9 +432,51 @@ function renderRides(list) {
       </div>
       ${r.note ? `<div class="meta">📝 ${esc(r.note)}</div>` : ''}
       <div class="meta"><span>车主：${esc(r.driverName)}</span></div>
-      <div style="height:10px"></div>
-      <button class="primary" onclick="applyRide(${r.id})">申请捎一个</button>
+      <div class="meta"><span style="color:var(--brand)">点开看详情和申请 →</span></div>
     </div>`).join('');
+}
+
+async function openDetail(id) {
+  try {
+    const d = await api('/rides/' + id);
+    const r = d.ride;
+    const box = document.createElement('div');
+    box.className = 'sheet on';
+    box.innerHTML = `<div>
+      <h2>${esc(r.from)} → ${esc(r.to)}</h2>
+      <p class="hint">${esc(fmtTime(r.time))} · 车主 ${esc(r.driverName)}</p>
+      <div class="card" style="margin:0 0 12px">
+        <div class="meta" style="margin:0">
+          <span>🪑 还剩 <b>${r.seatsLeft}</b> / ${r.seats} 个位置</span>
+          <span class="fare">${r.fare > 0 ? '¥' + r.fare + '/人' : '免费'}</span>
+        </div>
+        ${r.note ? `<div class="meta">📝 ${esc(r.note)}</div>` : ''}
+        <div class="meta"><span>状态：${r.status === 'open' ? '还在招人' : r.status === 'full' ? '已满' : '已取消'}</span></div>
+      </div>
+      ${d.isMine ? '<button class="ghost" onclick="this.closest(\'.sheet\').remove(); switchMine(\'pub\'); tab(\'me\')">这是我发的车，去管理申请</button>'
+                 : `<button class="primary" onclick="applyHere(${r.id}, this)">申请捎一个</button>`}
+      <div style="height:10px"></div>
+      <button class="ghost" onclick="this.closest('.sheet').remove()">返回</button>
+    </div>`;
+    box.addEventListener('click', (e) => { if (e.target === box) box.remove(); });
+    document.body.appendChild(box);
+  } catch (e) { toast(e.message); }
+}
+
+async function applyHere(id, btn) {
+  btn.disabled = true;
+  try {
+    await api('/rides/' + id + '/apply', { method: 'POST' });
+    btn.textContent = '已申请，等车主同意';
+    toast('已申请');
+    setTimeout(() => {
+      const sheet = btn.closest('.sheet'); if (sheet) sheet.remove();
+      search();
+    }, 800);
+  } catch (e) {
+    btn.disabled = false;
+    toast(e.message);
+  }
 }
 
 async function applyRide(id) {
