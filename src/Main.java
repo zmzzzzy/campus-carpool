@@ -83,6 +83,12 @@ public class Main {
         }
     }
 
+    static String mask(String email) {
+        int at = email.indexOf('@');
+        if (at <= 1) return email;
+        return email.charAt(0) + "***" + email.substring(at);
+    }
+
     static String token() { return UUID.randomUUID().toString().replace("-", ""); }
 
     static Map<String, Object> ok(Object data) {
@@ -255,14 +261,65 @@ public class Main {
             String code = String.format("%06d", rnd.nextInt(1000000));
             SMS_CODES.put(phone, code + ":" + (now + 5 * 60 * 1000) + ":" + 0 + ":" + now);
 
-            System.out.println("[短信·模拟] " + phone + " 验证码 " + code + "（5 分钟有效）");
-
+            String smtpUser = System.getenv("SMTP_USER");
+            String smtpPass = System.getenv("SMTP_PASS");
+            String email = J.str(b.get("email"));
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("sent", true);
-            out.put("channel", "mock");     // 没接短信通道
             out.put("ttl", 300);
+
+            String ntfyTopic = System.getenv("NTFY_TOPIC");
+            if (ntfyTopic != null && !ntfyTopic.isBlank()) {
+                String server = System.getenv().getOrDefault("NTFY_SERVER", "https://ntfy.sh");
+                String text = "【校园拼车】验证码 " + code + "，5 分钟内有效";
+                try {
+                    java.net.http.HttpClient client = java.net.http.HttpClient.newBuilder()
+                            .connectTimeout(java.time.Duration.ofSeconds(8)).build();
+                    java.net.http.HttpRequest req = java.net.http.HttpRequest.newBuilder()
+                            .uri(java.net.URI.create(server + "/" + ntfyTopic))
+                            .header("Title", "Campus Carpool code")
+                            .header("Tags", "whale")
+                            .header("Priority", "high")
+                            .timeout(java.time.Duration.ofSeconds(8))
+                            .POST(java.net.http.HttpRequest.BodyPublishers.ofString(text, java.nio.charset.StandardCharsets.UTF_8))
+                            .build();
+                    java.net.http.HttpResponse<String> resp = client.send(req, java.net.http.HttpResponse.BodyHandlers.ofString());
+                    if (resp.statusCode() / 100 != 2) throw new RuntimeException("推送返回 " + resp.statusCode());
+                } catch (Exception e) {
+                    SMS_CODES.remove(phone);
+                    throw new IllegalArgumentException("推送失败：" + e.getMessage());
+                }
+                System.out.println("[推送] " + phone + " 验证码 " + code + " -> ntfy/" + ntfyTopic);
+                out.put("channel", "push");
+                out.put("topic", ntfyTopic);
+                send(ex, 200, ok(out));
+                return;
+            }
+
+            if (smtpUser != null && !smtpUser.isBlank() && smtpPass != null && !smtpPass.isBlank()) {
+                if (!email.matches("[^@\\s]+@[^@\\s]+\\.[^@\\s]+")) throw new IllegalArgumentException("填一个能收信的邮箱");
+                String host = System.getenv().getOrDefault("SMTP_HOST", "smtp.qq.com");
+                int port = Integer.parseInt(System.getenv().getOrDefault("SMTP_PORT", "465"));
+                try {
+                    new Mail(host, port, smtpUser, smtpPass).send(email,
+                            "校园拼车验证码",
+                            "【校园拼车】您的验证码是 " + code + "，5 分钟内有效。\n如果不是你本人操作，忽略这封邮件即可。");
+                } catch (Exception e) {
+                    SMS_CODES.remove(phone);
+                    throw new IllegalArgumentException("邮件发送失败：" + e.getMessage());
+                }
+                System.out.println("[邮件] " + phone + " -> " + email + " 验证码 " + code);
+                out.put("channel", "email");
+                out.put("email", mask(email));
+                send(ex, 200, ok(out));
+                return;
+            }
+
+            System.out.println("[短信·模拟] " + phone + " 验证码 " + code + "（5 分钟有效）");
+            out.put("channel", "mock");
             out.put("smsText", "【校园拼车】验证码 " + code + "，5 分钟内有效。请勿告诉他人。");
             send(ex, 200, ok(out));
+            return;
         }
 
         // 注册
