@@ -50,6 +50,13 @@
   button.danger { background: transparent; border: 1px solid rgba(255,107,107,.4); color: var(--bad); }
   button.small { padding: 8px 12px; font-size: 13px; border-radius: 10px; }
   button:disabled { opacity: .45; }
+  button.pick {
+    width: 100%; text-align: left; display: flex; align-items: center; gap: 8px;
+    background: var(--card2); border: 1px solid var(--line); color: var(--ink);
+    font-weight: 400; font-size: 15px; padding: 11px 12px; border-radius: 12px;
+  }
+  button.pick::after { content: '▾'; margin-left: auto; color: var(--muted); }
+  button.pick.on { border-color: rgba(56,211,159,.45); color: var(--brand); }
   .route { display: flex; align-items: center; gap: 8px; font-size: 17px; font-weight: 600; }
   .route .arrow { color: var(--brand); }
   .meta { color: var(--muted); font-size: 12.5px; margin-top: 8px; display: flex; gap: 10px; flex-wrap: wrap; }
@@ -126,7 +133,8 @@
         <input id="fTo" placeholder="去哪（如：新余北站）">
       </div>
       <label>出发日期（可不填）</label>
-      <input id="fDate" type="date">
+      <button class="pick" id="fDateBtn" onclick="openPick('f')">不限日期</button>
+      <input type="hidden" id="fDate">
       <div style="height:10px"></div>
       <button class="primary" onclick="search()">找车</button>
     </div>
@@ -141,7 +149,8 @@
       <label>目的地</label>
       <input id="pTo" placeholder="如：新余北站">
       <label>出发时间</label>
-      <input id="pTime" type="datetime-local">
+      <button class="pick" id="pTimeBtn" onclick="openPick('p')">选日期和时间</button>
+      <input type="hidden" id="pTime">
       <div class="row">
         <div><label>空位数</label><input id="pSeats" type="number" min="1" max="6" value="3"></div>
         <div><label>每人费用（元）</label><input id="pFare" type="number" min="0" step="0.5" value="0"></div>
@@ -218,6 +227,29 @@
   <div class="sms-head">📩 验证码</div>
   <div class="sms-body" id="smsBody"></div>
   <button class="small ghost" onclick="document.getElementById('sms').classList.remove('on')">知道了</button>
+</div>
+
+<div class="sheet" id="pick" onclick="if(event.target===this)closePick()">
+  <div>
+    <h2 id="pkTitle">选出发时间</h2>
+    <p class="hint" id="pkHint">选好日期和时间，点确定</p>
+    <label>日期</label>
+    <select id="pkDate"></select>
+    <div id="pkTimeRow">
+      <label>时间</label>
+      <div class="row">
+        <select id="pkHour"></select>
+        <select id="pkMin"></select>
+      </div>
+    </div>
+    <div class="err" id="pkErr"></div>
+    <div class="row" style="margin-top:14px">
+      <button class="ghost" onclick="closePick()">取消</button>
+      <button class="primary" onclick="applyPick()">确定</button>
+    </div>
+    <div style="height:10px"></div>
+    <button class="ghost" id="pkClear" style="width:100%" onclick="clearPick()">不限日期（清空）</button>
+  </div>
 </div>
 
 <div class="toast" id="toast"></div>
@@ -492,6 +524,9 @@ async function applyRide(id) {
 
 // ---------- 发车 ----------
 async function publish() {
+  if (!$('pFrom').value.trim()) return toast('先填出发地');
+  if (!$('pTo').value.trim()) return toast('先填目的地');
+  if (!$('pTime').value) { openPick('p'); return toast('选个出发时间'); }
   const body = {
     from: $('pFrom').value.trim(),
     to: $('pTo').value.trim(),
@@ -654,7 +689,115 @@ async function cancelApp(id) {
   catch (e) { toast(e.message); }
 }
 
-$('pTime').value = new Date(Date.now() + 3600e3 - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+/* ---------- 日期 / 时间选择（不依赖系统原生控件） ---------- */
+let pickMode = 'p';
+
+const pad2 = (n) => String(n).padStart(2, '0');
+const ymdOf = (d) => d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+const WEEK = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+
+function buildPickOptions() {
+  if ($('pkDate').options.length) return;
+  const now = new Date();
+  for (let i = 0; i < 15; i++) {
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + i);
+    const tag = i === 0 ? '（今天）' : i === 1 ? '（明天）' : i === 2 ? '（后天）' : '';
+    const o = document.createElement('option');
+    o.value = ymdOf(d);
+    o.textContent = (d.getMonth() + 1) + '月' + d.getDate() + '日 ' + WEEK[d.getDay()] + tag;
+    $('pkDate').appendChild(o);
+  }
+  for (let h = 0; h < 24; h++) {
+    const o = document.createElement('option');
+    o.value = pad2(h); o.textContent = pad2(h) + ' 点';
+    $('pkHour').appendChild(o);
+  }
+  for (let m = 0; m < 60; m += 5) {
+    const o = document.createElement('option');
+    o.value = pad2(m); o.textContent = pad2(m) + ' 分';
+    $('pkMin').appendChild(o);
+  }
+}
+
+function pickOption(sel, val) {
+  if (![...sel.options].some((o) => o.value === val)) {
+    const o = document.createElement('option');
+    o.value = val; o.textContent = val;
+    sel.appendChild(o);
+  }
+  sel.value = val;
+}
+
+function openPick(mode) {
+  buildPickOptions();
+  pickMode = mode;
+  const isDate = mode === 'f';
+  const cur = isDate ? $('fDate').value : $('pTime').value;
+  $('pkTitle').textContent = isDate ? '选出发日期' : '选出发时间';
+  $('pkHint').textContent = isDate ? '只看这一天的车，不选就全部显示' : '日期 + 几点出发';
+  $('pkTimeRow').style.display = isDate ? 'none' : 'block';
+  $('pkClear').style.display = isDate ? 'block' : 'none';
+  $('pkErr').textContent = '';
+
+  let d = new Date(Date.now() + 3600e3);
+  let h = d.getHours(), mi = Math.round(d.getMinutes() / 5) * 5;
+  if (cur && cur.length >= 10) {
+    d = new Date(+cur.slice(0, 4), +cur.slice(5, 7) - 1, +cur.slice(8, 10));
+    if (!isDate && cur.length >= 16) { h = +cur.slice(11, 13); mi = +cur.slice(14, 16); }
+  }
+  if (mi >= 60) { mi = 0; h = (h + 1) % 24; }
+  pickOption($('pkDate'), ymdOf(d));
+  pickOption($('pkHour'), pad2(h));
+  pickOption($('pkMin'), pad2(mi));
+  $('pick').classList.add('on');
+}
+
+function closePick() { $('pick').classList.remove('on'); }
+
+function applyPick() {
+  const date = $('pkDate').value;
+  if (pickMode === 'f') {
+    $('fDate').value = date;
+    renderPickLabels();
+    closePick();
+    return;
+  }
+  const val = date + 'T' + $('pkHour').value + ':' + $('pkMin').value;
+  const when = new Date(+date.slice(0, 4), +date.slice(5, 7) - 1, +date.slice(8, 10),
+    +$('pkHour').value, +$('pkMin').value).getTime();
+  if (when < Date.now() - 60000) {
+    $('pkErr').textContent = '这个时间已经过了，换个晚一点的';
+    return;
+  }
+  $('pTime').value = val;
+  renderPickLabels();
+  closePick();
+}
+
+function clearPick() {
+  $('fDate').value = '';
+  renderPickLabels();
+  closePick();
+}
+
+function fmtDay(v) { return (+v.slice(5, 7)) + '月' + (+v.slice(8, 10)) + '日'; }
+
+function renderPickLabels() {
+  const f = $('fDate').value;
+  $('fDateBtn').textContent = f ? fmtDay(f) + ' ' + WEEK[new Date(f + 'T00:00').getDay()] : '不限日期';
+  $('fDateBtn').classList.toggle('on', !!f);
+  const p = $('pTime').value;
+  $('pTimeBtn').textContent = p ? fmtDay(p) + ' ' + WEEK[new Date(p.slice(0, 10) + 'T00:00').getDay()] + ' ' + p.slice(11, 16) : '选日期和时间';
+  $('pTimeBtn').classList.toggle('on', !!p);
+}
+
+(function initDefaultTime() {
+  const d = new Date(Date.now() + 3600e3);
+  d.setMinutes(Math.round(d.getMinutes() / 5) * 5, 0, 0);
+  $('pTime').value = ymdOf(d) + 'T' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+  renderPickLabels();
+})();
+
 boot();
 </script>
 </body>
