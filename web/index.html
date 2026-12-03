@@ -13,8 +13,9 @@
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body { margin: 0; background: var(--bg); color: var(--ink);
-    font-family: -apple-system, "PingFang SC", "Noto Sans SC", sans-serif; height: 100%; }
-  body { padding-bottom: calc(72px + env(safe-area-inset-bottom, 0px)); }
+    font-family: -apple-system, "PingFang SC", "Noto Sans SC", sans-serif; }
+  html { min-height: 100%; overflow-y: auto; }
+  body { min-height: 100vh; padding-bottom: calc(88px + env(safe-area-inset-bottom, 0px)); }
   header {
     position: sticky; top: 0; z-index: 5; padding: calc(env(safe-area-inset-top, 0px) + 14px) 16px 12px;
     background: linear-gradient(180deg, #0b1220 60%, rgba(11,18,32,.86)); backdrop-filter: blur(8px);
