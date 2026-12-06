@@ -584,26 +584,37 @@ public class Main {
          * 所以每次部署完都会重新播种，演示账号永远能登。
          */
         void seedDemo() throws Exception {
-            if (countUsers() > 0) return;
+            ensureDemoUsers();
+            seedDemoRides();
+        }
+
+        /** 演示账号：缺了就补，名字对不上就改，老库也能用。密码都是 123456 */
+        static final String[][] DEMO_PEOPLE = {
+                {"13800000001", "刘家乐"},
+                {"13800000002", "曹鑫"},
+                {"13800000003", "黄宇轩"},
+                {"13800000004", "蔡丛恒"},
+                {"13800000005", "查宗奕"},
+                {"13800000006", "张鑫博"},
+                {"13800000007", "郭铁翔"},
+                {"13800000008", "刘德朝"},
+                {"13800000009", "姜云"},
+        };
+
+        void ensureDemoUsers() throws Exception {
             String salt = "demoseed";
             String pwd = sha256(salt + "123456");
-
-            // 8 个同学，密码都是 123456
-            String[][] people = {
-                    {"13800000001", "小林"},
-                    {"13800000002", "小周"},
-                    {"13800000003", "陈静"},
-                    {"13800000004", "王浩"},
-                    {"13800000005", "李思远"},
-                    {"13800000006", "赵一诺"},
-                    {"13800000007", "孙嘉"},
-                    {"13800000008", "黄子轩"},
-            };
-            long[] ids = new long[people.length];
-            for (int i = 0; i < people.length; i++) {
-                ids[i] = createUser(people[i][0], people[i][1], salt, pwd);
+            for (String[] p : DEMO_PEOPLE) {
+                Map<String, Object> u = userByPhone(p[0]);
+                if (u == null) {
+                    createUser(p[0], p[1], salt, pwd);
+                } else if (!p[1].equals(u.get("name"))) {
+                    try (java.sql.PreparedStatement ps = conn.prepareStatement("UPDATE users SET name=? WHERE phone=?")) {
+                        ps.setString(1, p[1]); ps.setString(2, p[0]);
+                        ps.executeUpdate();
+                    }
+                }
             }
-            seedDemoRides();
         }
 
         /**
@@ -612,11 +623,9 @@ public class Main {
          * 用户自己发的车（demo=0）不动。
          */
         void seedDemoRides() throws Exception {
-            long[] ids = new long[8];
-            String[] phones = {"13800000001", "13800000002", "13800000003", "13800000004",
-                    "13800000005", "13800000006", "13800000007", "13800000008"};
-            for (int i = 0; i < phones.length; i++) {
-                Map<String, Object> u = userByPhone(phones[i]);
+            long[] ids = new long[DEMO_PEOPLE.length];
+            for (int i = 0; i < DEMO_PEOPLE.length; i++) {
+                Map<String, Object> u = userByPhone(DEMO_PEOPLE[i][0]);
                 if (u == null) return; // 没有演示账号就不播
                 ids[i] = (Long) u.get("id");
             }
@@ -636,8 +645,8 @@ public class Main {
                     {5, "新余市人民医院", "新余学院", 0, 18, 2, 0.0, "免费，顺路"},
                     {6, "江西工程学院", "新余北站", 2, 9, 4, 15.0, "两个学校一起走也行"},
                     {7, "新余学院", "步步高广场", 2, 20, 3, 8.0, "看完电影回来"},
-                    {2, "孔目江湿地公园", "新余学院", 1, 17, 2, 10.0, "傍晚散步完回校"},
-                    {5, "分宜县城", "新余学院", 3, 10, 2, 25.0, "走高速，一小时到"},
+                    {8, "孔目江湿地公园", "新余学院", 1, 17, 2, 10.0, "傍晚散步完回校"},
+                    {0, "分宜县城", "新余学院", 3, 10, 2, 25.0, "走高速，一小时到"},
             };
             for (Object[] r : rides) {
                 int driver = (int) r[0];
