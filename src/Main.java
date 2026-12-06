@@ -37,6 +37,8 @@ public class Main {
     static Db db;
 
     public static void main(String[] args) throws Exception {
+        // 服务器容器默认是 UTC，班次时间会差 8 小时，统一按北京时间算
+        java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("Asia/Shanghai"));
         // 端口：命令行参数 > 环境变量 PORT > 8099；第一个参数不是数字时按 web 目录处理
         int port = Integer.parseInt(System.getenv().getOrDefault("PORT", "8099"));
         String webArg = "web";
