@@ -54,6 +54,7 @@ public class Main {
         db = new Db(dbFile);
         db.init();
         db.seedDemo();
+        db.seedDemoRides();
 
         HttpServer server = HttpServer.create(new InetSocketAddress(port), 0);
         server.createContext("/api/", new Api());
@@ -567,6 +568,9 @@ public class Main {
                         "id INTEGER PRIMARY KEY AUTOINCREMENT, ride_id INTEGER NOT NULL, passenger_id INTEGER NOT NULL," +
                         "status TEXT NOT NULL DEFAULT 'pending', created_at TEXT NOT NULL," +
                         "UNIQUE(ride_id, passenger_id))");
+                // 老库补一列，标记是否为演示数据（演示车每次启动重播，时间永远是新的）
+                try { st.executeUpdate("ALTER TABLE rides ADD COLUMN demo INTEGER NOT NULL DEFAULT 0"); }
+                catch (Exception ignore) { /* 已经有了 */ }
             }
         }
 
@@ -597,27 +601,48 @@ public class Main {
             for (int i = 0; i < people.length; i++) {
                 ids[i] = createUser(people[i][0], people[i][1], salt, pwd);
             }
+            seedDemoRides();
+        }
 
-            // 行程：出发地、目的地、第几天、几点、空位、费用、备注
+        /**
+         * 演示车的时间是全按「今天 +1/+2/+3 天」算的，过几天就全过期，找车列表会空。
+         * 所以每次启动都把演示车删掉重播一遍，时间始终是新的；
+         * 用户自己发的车（demo=0）不动。
+         */
+        void seedDemoRides() throws Exception {
+            long[] ids = new long[8];
+            String[] phones = {"13800000001", "13800000002", "13800000003", "13800000004",
+                    "13800000005", "13800000006", "13800000007", "13800000008"};
+            for (int i = 0; i < phones.length; i++) {
+                Map<String, Object> u = userByPhone(phones[i]);
+                if (u == null) return; // 没有演示账号就不播
+                ids[i] = (Long) u.get("id");
+            }
+            try (java.sql.Statement st = conn.createStatement()) {
+                st.executeUpdate("DELETE FROM payments WHERE application_id IN (SELECT id FROM applications WHERE ride_id IN (SELECT id FROM rides WHERE demo=1))");
+                st.executeUpdate("DELETE FROM applications WHERE ride_id IN (SELECT id FROM rides WHERE demo=1)");
+                st.executeUpdate("DELETE FROM rides WHERE demo=1");
+            }
+
+            // 行程：出发地、目的地、几小时后发车、空位、费用、备注
             Object[][] rides = {
-                    {0, "新余学院南门", "新余北站", 1, 8, 3, 15.0, "后备箱能放两个箱子"},
-                    {1, "新余学院东门", "仙女湖景区", 1, 9, 4, 20.0, "走景区大道，一小时"},
-                    {2, "新余学院北门", "新余站", 1, 6, 2, 10.0, "赶早班车，别迟到"},
-                    {3, "抱石公园", "新余北站", 2, 14, 3, 12.0, "市区出发，顺路带一个"},
-                    {4, "仙女湖景区", "新余学院", 2, 18, 3, 20.0, "玩完一起回学校"},
-                    {5, "新余市人民医院", "新余学院", 1, 15, 2, 0.0, "免费，顺路"},
-                    {6, "江西工程学院", "新余北站", 3, 7, 4, 15.0, "两个学校一起走也行"},
-                    {7, "新余学院", "步步高广场", 3, 19, 3, 8.0, "看完电影回来"},
-                    {2, "孔目江湿地公园", "新余学院", 2, 17, 2, 10.0, "傍晚散步完回校"},
-                    {5, "分宜县城", "新余学院", 3, 10, 2, 25.0, "走高速，一小时到"},
+                    {0, "新余学院南门", "新余北站", 2, 3, 15.0, "后备箱能放两个箱子"},
+                    {1, "新余学院东门", "仙女湖景区", 4, 4, 20.0, "走景区大道，一小时"},
+                    {2, "新余学院北门", "新余站", 6, 2, 10.0, "赶车，别迟到"},
+                    {3, "抱石公园", "新余北站", 22, 3, 12.0, "市区出发，顺路带一个"},
+                    {4, "仙女湖景区", "新余学院", 26, 3, 20.0, "玩完一起回学校"},
+                    {5, "新余市人民医院", "新余学院", 3, 2, 0.0, "免费，顺路"},
+                    {6, "江西工程学院", "新余北站", 30, 4, 15.0, "两个学校一起走也行"},
+                    {7, "新余学院", "步步高广场", 34, 3, 8.0, "看完电影回来"},
+                    {2, "孔目江湿地公园", "新余学院", 24, 2, 10.0, "傍晚散步完回校"},
+                    {5, "分宜县城", "新余学院", 48, 2, 25.0, "走高速，一小时到"},
             };
             for (Object[] r : rides) {
                 int driver = (int) r[0];
-                java.time.LocalDateTime t = java.time.LocalDate.now()
-                        .plusDays((int) r[3])
-                        .atTime((int) r[4], 0);
+                java.time.LocalDateTime t = java.time.LocalDateTime.now()
+                        .plusHours((int) r[3]).withMinute(0).withSecond(0).withNano(0);
                 createRide(ids[driver], (String) r[1], (String) r[2],
-                        t.toString().substring(0, 16), (int) r[5], (double) r[6], (String) r[7]);
+                        t.toString().substring(0, 16), (int) r[4], (double) r[5], (String) r[6], true);
             }
         }
 
@@ -658,12 +683,16 @@ public class Main {
         }
 
         long createRide(long driver, String from, String to, String time, int seats, double fare, String note) throws Exception {
+            return createRide(driver, from, to, time, seats, fare, note, false);
+        }
+
+        long createRide(long driver, String from, String to, String time, int seats, double fare, String note, boolean demo) throws Exception {
             try (java.sql.PreparedStatement ps = conn.prepareStatement(
-                    "INSERT INTO rides(driver_id,from_place,to_place,depart_time,seats,seats_left,fare,note,created_at)" +
-                            " VALUES(?,?,?,?,?,?,?,?,?)", java.sql.Statement.RETURN_GENERATED_KEYS)) {
+                    "INSERT INTO rides(driver_id,from_place,to_place,depart_time,seats,seats_left,fare,note,created_at,demo)" +
+                            " VALUES(?,?,?,?,?,?,?,?,?,?)", java.sql.Statement.RETURN_GENERATED_KEYS)) {
                 ps.setLong(1, driver); ps.setString(2, from); ps.setString(3, to); ps.setString(4, time);
                 ps.setInt(5, seats); ps.setInt(6, seats); ps.setDouble(7, fare); ps.setString(8, note);
-                ps.setString(9, now());
+                ps.setString(9, now()); ps.setInt(10, demo ? 1 : 0);
                 ps.executeUpdate();
                 try (java.sql.ResultSet rs = ps.getGeneratedKeys()) { rs.next(); return rs.getLong(1); }
             }
