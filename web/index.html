@@ -266,15 +266,52 @@ function toast(msg) {
   clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('on'), 1800);
 }
 
+// 网络不稳时自动重试；业务错误（比如"座位不够"）不重试
 async function api(path, opts = {}) {
-  const res = await fetch('/api' + path, {
-    method: opts.method || 'GET',
-    headers: Object.assign({ 'Content-Type': 'application/json' }, token ? { Authorization: 'Bearer ' + token } : {}),
-    body: opts.body ? JSON.stringify(opts.body) : undefined,
-  });
-  const j = await res.json().catch(() => ({ ok: false, error: '返回格式不对' }));
-  if (!j.ok) throw new Error(j.error || '出错了');
-  return j.data;
+  const method = opts.method || 'GET';
+  const tries = method === 'GET' ? 3 : 1;
+  let lastErr = new Error('网络出错');
+  for (let i = 0; i < tries; i++) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 12000);
+    try {
+      const res = await fetch('/api' + path, {
+        method,
+        headers: Object.assign({ 'Content-Type': 'application/json' }, token ? { Authorization: 'Bearer ' + token } : {}),
+        body: opts.body ? JSON.stringify(opts.body) : undefined,
+        signal: ctrl.signal,
+      });
+      clearTimeout(timer);
+      const j = await res.json().catch(() => null);
+      if (res.status === 401) {
+        const e = new Error('登录过期了，重新登一下');
+        e.auth = true;
+        throw e;
+      }
+      if (!j) { lastErr = new Error('服务器没响应完整'); }
+      else if (!j.ok) {
+        const e = new Error(j.error || '出错了');
+        e.biz = true;
+        throw e;
+      } else {
+        return j.data;
+      }
+    } catch (e) {
+      clearTimeout(timer);
+      if (e.biz || e.auth) throw e;
+      lastErr = e.name === 'AbortError' ? new Error('网络太慢，超时了') : e;
+    }
+    if (i < tries - 1) await new Promise((r) => setTimeout(r, 700 * (i + 1)));
+  }
+  throw new Error(lastErr.message === 'Failed to fetch' ? '连不上服务器，换个网络试试' : lastErr.message);
+}
+
+// 上次看到的车列表，进页面先拿出来顶着，网络好了再刷新
+function cacheRides(list) {
+  try { localStorage.setItem('carpool.cache.rides', JSON.stringify((list || []).slice(0, 30))); } catch (e) {}
+}
+function readCacheRides() {
+  try { return JSON.parse(localStorage.getItem('carpool.cache.rides') || '[]'); } catch (e) { return []; }
 }
 
 function esc(s) {
@@ -305,21 +342,34 @@ async function boot() {
         // 账号在服务器上没了（比如重新部署清库），退回登录页并说明
         showAuth('login');
         $('lPhone').value = cred.phone;
-        $('loginErr').textContent = '记忆的账号在服务器上已不存在，请重新注册';
+        $('loginErr').textContent = e.biz
+          ? '记忆的账号在服务器上已不存在，请重新注册'
+          : '网络不稳（' + e.message + '），再点一次登录';
       }
     }
     showAuth('login');
     $('auth').classList.add('on');
     return;
   }
+  // 先把上次看到的车渲染出来，别让页面空着等网络
+  const cached = readCacheRides();
+  if (cached.length) renderRides(cached);
   try {
     me = await api('/me');
     $('who').innerHTML = '你好，<b>' + esc(me.name) + '</b>';
     search();
     loadStats();
   } catch (e) {
-    token = ''; localStorage.removeItem('carpool.token');
-    showAuth('login'); $('auth').classList.add('on');
+    if (e.auth) {
+      token = ''; localStorage.removeItem('carpool.token');
+      showAuth('login'); $('auth').classList.add('on');
+      return;
+    }
+    // 网络问题不要把用户踢下线，先给缓存 + 重试
+    $('who').innerHTML = '网络不稳，点这重试';
+    $('who').style.color = 'var(--warn)';
+    $('who').onclick = () => location.reload();
+    if (!cached.length) renderLoadError(e.message);
   }
 }
 
@@ -454,8 +504,21 @@ async function search() {
   if ($('fDate').value) p.set('date', $('fDate').value);
   try {
     const list = await api('/rides?' + p.toString());
+    cacheRides(list);
     renderRides(list);
-  } catch (e) { toast(e.message); }
+  } catch (e) {
+    const box = $('rideList');
+    if (!box.innerHTML.trim()) renderLoadError(e.message);
+    else toast(e.message);
+  }
+}
+
+function renderLoadError(msg) {
+  $('rideList').innerHTML = `
+    <div class="empty">
+      没加载出来：${esc(msg || '网络问题')}
+      <br><button class="ghost small" style="margin-top:14px" onclick="search()">再试一次</button>
+    </div>`;
 }
 
 function renderRides(list) {
