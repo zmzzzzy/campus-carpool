@@ -550,7 +550,7 @@ public class Main {
 
         Db(String file) { this.file = file; }
 
-        void init() throws Exception {
+        synchronized void init() throws Exception {
             conn = java.sql.DriverManager.getConnection("jdbc:sqlite:" + file);
             try (java.sql.Statement st = conn.createStatement()) {
                 st.executeUpdate("PRAGMA journal_mode=WAL");
@@ -583,7 +583,7 @@ public class Main {
          * 注意：Railway 免费实例的磁盘不持久，重新部署会重建空库，
          * 所以每次部署完都会重新播种，演示账号永远能登。
          */
-        void seedDemo() throws Exception {
+        synchronized void seedDemo() throws Exception {
             ensureDemoUsers();
             seedDemoRides();
         }
@@ -602,12 +602,12 @@ public class Main {
                 {"13800000010", "赖鸿盛"},
         };
 
-        void ensureDemoUsers() throws Exception {
+        synchronized void ensureDemoUsers() throws Exception {
             String salt = "demoseed";
             String pwd = sha256(salt + "123456");
-            for (String[] p : DEMO_PEOPLE) {
+        for (String[] p : DEMO_PEOPLE) {
                 Map<String, Object> u = userByPhone(p[0]);
-                if (u == null) {
+        if (u == null) {
                     createUser(p[0], p[1], salt, pwd);
                 } else if (!p[1].equals(u.get("name"))) {
                     try (java.sql.PreparedStatement ps = conn.prepareStatement("UPDATE users SET name=? WHERE phone=?")) {
@@ -623,9 +623,9 @@ public class Main {
          * 所以每次启动都把演示车删掉重播一遍，时间始终是新的；
          * 用户自己发的车（demo=0）不动。
          */
-        void seedDemoRides() throws Exception {
+        synchronized void seedDemoRides() throws Exception {
             long[] ids = new long[DEMO_PEOPLE.length];
-            for (int i = 0; i < DEMO_PEOPLE.length; i++) {
+        for (int i = 0; i < DEMO_PEOPLE.length; i++) {
                 Map<String, Object> u = userByPhone(DEMO_PEOPLE[i][0]);
                 if (u == null) return; // 没有演示账号就不播
                 ids[i] = (Long) u.get("id");
@@ -649,7 +649,7 @@ public class Main {
                     {8, "孔目江湿地公园", "新余学院", 1, 17, 2, 10.0, "傍晚散步完回校"},
                     {9, "分宜县城", "新余学院", 3, 10, 2, 25.0, "走高速，一小时到"},
             };
-            for (Object[] r : rides) {
+        for (Object[] r : rides) {
                 int driver = (int) r[0];
                 // 按「第几天 + 几点」排，已经过了就顺延一天，保证列表里始终有车
                 java.time.LocalDateTime t = java.time.LocalDate.now()
@@ -660,7 +660,7 @@ public class Main {
             }
         }
 
-        long createUser(String phone, String name, String salt, String pwd) throws Exception {
+        synchronized long createUser(String phone, String name, String salt, String pwd) throws Exception {
             try (java.sql.PreparedStatement ps = conn.prepareStatement(
                     "INSERT INTO users(phone,name,salt,pwd,created_at) VALUES(?,?,?,?,?)",
                     java.sql.Statement.RETURN_GENERATED_KEYS)) {
@@ -671,7 +671,7 @@ public class Main {
             }
         }
 
-        Map<String, Object> userByPhone(String phone) throws Exception {
+        synchronized Map<String, Object> userByPhone(String phone) throws Exception {
             try (java.sql.PreparedStatement ps = conn.prepareStatement("SELECT * FROM users WHERE phone=?")) {
                 ps.setString(1, phone);
                 try (java.sql.ResultSet rs = ps.executeQuery()) {
@@ -681,7 +681,7 @@ public class Main {
             }
         }
 
-        Map<String, Object> user(long id) throws Exception {
+        synchronized Map<String, Object> user(long id) throws Exception {
             try (java.sql.PreparedStatement ps = conn.prepareStatement("SELECT id,phone,name,created_at FROM users WHERE id=?")) {
                 ps.setLong(1, id);
                 try (java.sql.ResultSet rs = ps.executeQuery()) {
@@ -696,11 +696,11 @@ public class Main {
             }
         }
 
-        long createRide(long driver, String from, String to, String time, int seats, double fare, String note) throws Exception {
+        synchronized long createRide(long driver, String from, String to, String time, int seats, double fare, String note) throws Exception {
             return createRide(driver, from, to, time, seats, fare, note, false);
         }
 
-        long createRide(long driver, String from, String to, String time, int seats, double fare, String note, boolean demo) throws Exception {
+        synchronized long createRide(long driver, String from, String to, String time, int seats, double fare, String note, boolean demo) throws Exception {
             try (java.sql.PreparedStatement ps = conn.prepareStatement(
                     "INSERT INTO rides(driver_id,from_place,to_place,depart_time,seats,seats_left,fare,note,created_at,demo)" +
                             " VALUES(?,?,?,?,?,?,?,?,?,?)", java.sql.Statement.RETURN_GENERATED_KEYS)) {
@@ -729,7 +729,7 @@ public class Main {
             return m;
         }
 
-        Map<String, Object> ride(long id) throws Exception {
+        synchronized Map<String, Object> ride(long id) throws Exception {
             String sql = "SELECT r.*, u.name AS driver_name FROM rides r JOIN users u ON u.id=r.driver_id WHERE r.id=?";
             try (java.sql.PreparedStatement ps = conn.prepareStatement(sql)) {
                 ps.setLong(1, id);
@@ -737,7 +737,7 @@ public class Main {
             }
         }
 
-        List<Map<String, Object>> searchRides(String from, String to, String date) throws Exception {
+        synchronized List<Map<String, Object>> searchRides(String from, String to, String date) throws Exception {
             StringBuilder sql = new StringBuilder(
                     "SELECT r.*, u.name AS driver_name FROM rides r JOIN users u ON u.id=r.driver_id" +
                             " WHERE r.status='open' AND r.depart_time >= ?");
@@ -757,7 +757,7 @@ public class Main {
             }
         }
 
-        List<Map<String, Object>> ridesByDriver(long driver) throws Exception {
+        synchronized List<Map<String, Object>> ridesByDriver(long driver) throws Exception {
             String sql = "SELECT r.*, u.name AS driver_name FROM rides r JOIN users u ON u.id=r.driver_id" +
                     " WHERE r.driver_id=? ORDER BY r.depart_time DESC";
             try (java.sql.PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -766,7 +766,7 @@ public class Main {
                     List<Map<String, Object>> out = new ArrayList<>();
                     while (rs.next()) out.add(mapRide(rs));
                     // 每趟车带上收到的申请数
-                    for (Map<String, Object> r : out) {
+        for (Map<String, Object> r : out) {
                         r.put("pendingCount", countPending(((Number) r.get("id")).longValue()));
                     }
                     return out;
@@ -774,7 +774,7 @@ public class Main {
             }
         }
 
-        void addPayment(long appId, double amount, String method) throws Exception {
+        synchronized void addPayment(long appId, double amount, String method) throws Exception {
             try (java.sql.PreparedStatement ps = conn.prepareStatement(
                     "INSERT INTO payments(application_id, amount, method, status, created_at) VALUES(?,?,?,'paid',?)")) {
                 ps.setLong(1, appId); ps.setDouble(2, amount); ps.setString(3, method); ps.setString(4, now());
@@ -782,7 +782,7 @@ public class Main {
             }
         }
 
-        Map<String, Object> payment(long appId) throws Exception {
+        synchronized Map<String, Object> payment(long appId) throws Exception {
             try (java.sql.PreparedStatement ps = conn.prepareStatement(
                     "SELECT * FROM payments WHERE application_id=?")) {
                 ps.setLong(1, appId);
@@ -800,7 +800,7 @@ public class Main {
             }
         }
 
-        int countPending(long rideId) throws Exception {
+        synchronized int countPending(long rideId) throws Exception {
             try (java.sql.PreparedStatement ps = conn.prepareStatement(
                     "SELECT COUNT(*) FROM applications WHERE ride_id=? AND status='pending'")) {
                 ps.setLong(1, rideId);
@@ -808,7 +808,7 @@ public class Main {
             }
         }
 
-        void apply(long rideId, long passenger) throws Exception {
+        synchronized void apply(long rideId, long passenger) throws Exception {
             String sql = "INSERT INTO applications(ride_id,passenger_id,status,created_at) VALUES(?,?,'pending',?)" +
                     " ON CONFLICT(ride_id,passenger_id) DO UPDATE SET status='pending', created_at=excluded.created_at";
             try (java.sql.PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -817,7 +817,7 @@ public class Main {
             }
         }
 
-        Map<String, Object> application(long rideId, long passenger) throws Exception {
+        synchronized Map<String, Object> application(long rideId, long passenger) throws Exception {
             String sql = "SELECT a.*, u.name AS passenger_name FROM applications a JOIN users u ON u.id=a.passenger_id" +
                     " WHERE a.ride_id=? AND a.passenger_id=?";
             try (java.sql.PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -826,7 +826,7 @@ public class Main {
             }
         }
 
-        Map<String, Object> applicationById(long id) throws Exception {
+        synchronized Map<String, Object> applicationById(long id) throws Exception {
             String sql = "SELECT a.*, u.name AS passenger_name FROM applications a JOIN users u ON u.id=a.passenger_id" +
                     " WHERE a.id=?";
             try (java.sql.PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -846,7 +846,7 @@ public class Main {
             return m;
         }
 
-        List<Map<String, Object>> applicationsOfRide(long rideId) throws Exception {
+        synchronized List<Map<String, Object>> applicationsOfRide(long rideId) throws Exception {
             String sql = "SELECT a.*, u.name AS passenger_name FROM applications a JOIN users u ON u.id=a.passenger_id" +
                     " WHERE a.ride_id=? ORDER BY a.created_at ASC";
             try (java.sql.PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -859,7 +859,7 @@ public class Main {
             }
         }
 
-        List<Map<String, Object>> receivedByDriver(long driver) throws Exception {
+        synchronized List<Map<String, Object>> receivedByDriver(long driver) throws Exception {
             String sql = "SELECT a.*, u.name AS passenger_name, r.from_place, r.to_place, r.depart_time" +
                     " FROM applications a JOIN users u ON u.id=a.passenger_id JOIN rides r ON r.id=a.ride_id" +
                     " WHERE r.driver_id=? ORDER BY a.created_at DESC";
@@ -879,7 +879,7 @@ public class Main {
             }
         }
 
-        List<Map<String, Object>> applicationsByPassenger(long passenger) throws Exception {
+        synchronized List<Map<String, Object>> applicationsByPassenger(long passenger) throws Exception {
             String sql = "SELECT a.*, u.name AS passenger_name, r.from_place, r.to_place, r.depart_time, r.status AS ride_status," +
                     " r.fare, r.driver_id, d.name AS driver_name" +
                     " FROM applications a JOIN users u ON u.id=a.passenger_id" +
@@ -907,13 +907,13 @@ public class Main {
             }
         }
 
-        void setApplication(long id, String status) throws Exception {
+        synchronized void setApplication(long id, String status) throws Exception {
             try (java.sql.PreparedStatement ps = conn.prepareStatement("UPDATE applications SET status=? WHERE id=?")) {
                 ps.setString(1, status); ps.setLong(2, id); ps.executeUpdate();
             }
         }
 
-        void takeSeat(long rideId) throws Exception {
+        synchronized void takeSeat(long rideId) throws Exception {
             try (java.sql.PreparedStatement ps = conn.prepareStatement(
                     "UPDATE rides SET seats_left=seats_left-1, status=CASE WHEN seats_left-1<=0 THEN 'full' ELSE status END" +
                             " WHERE id=? AND seats_left>0")) {
@@ -921,7 +921,7 @@ public class Main {
             }
         }
 
-        void freeSeat(long rideId) throws Exception {
+        synchronized void freeSeat(long rideId) throws Exception {
             try (java.sql.PreparedStatement ps = conn.prepareStatement(
                     "UPDATE rides SET seats_left=MIN(seats, seats_left+1), status=CASE WHEN status='full' THEN 'open' ELSE status END" +
                             " WHERE id=?")) {
@@ -929,7 +929,7 @@ public class Main {
             }
         }
 
-        void cancelRide(long rideId) throws Exception {
+        synchronized void cancelRide(long rideId) throws Exception {
             try (java.sql.PreparedStatement ps = conn.prepareStatement("UPDATE rides SET status='cancelled' WHERE id=?")) {
                 ps.setLong(1, rideId); ps.executeUpdate();
             }
@@ -939,7 +939,7 @@ public class Main {
             }
         }
 
-        int countTodayRides() throws Exception {
+        synchronized int countTodayRides() throws Exception {
             String today = java.time.LocalDate.now().toString();
             try (java.sql.PreparedStatement ps = conn.prepareStatement(
                     "SELECT COUNT(*) FROM rides WHERE status='open' AND depart_time LIKE ?")) {
@@ -948,13 +948,13 @@ public class Main {
             }
         }
 
-        int countOpenRides() throws Exception {
+        synchronized int countOpenRides() throws Exception {
             try (java.sql.PreparedStatement ps = conn.prepareStatement("SELECT COUNT(*) FROM rides WHERE status='open'")) {
                 try (java.sql.ResultSet rs = ps.executeQuery()) { return rs.next() ? rs.getInt(1) : 0; }
             }
         }
 
-        int countUsers() throws Exception {
+        synchronized int countUsers() throws Exception {
             try (java.sql.PreparedStatement ps = conn.prepareStatement("SELECT COUNT(*) FROM users")) {
                 try (java.sql.ResultSet rs = ps.executeQuery()) { return rs.next() ? rs.getInt(1) : 0; }
             }
